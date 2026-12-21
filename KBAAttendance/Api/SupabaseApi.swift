@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 enum SupabaseError: Error, LocalizedError {
     case authExpired
@@ -604,35 +604,33 @@ actor SupabaseApi {
         struct MemLight: Decodable { let project_id: String }
         struct SubLight: Decodable { let id: String; let parent_id: String? }
 
-        async let itemsReq: [ItemLight] = {
-            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?select=id,project_id,parent_id,status,completion_percentage&limit=5000"),
-                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
-                  (200..<300).contains(h.statusCode) else { return [] }
-            return (try? decoder.decode([ItemLight].self, from: d)) ?? []
-        }()
-        async let tasksReq: [TaskLight] = {
-            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?project_id=not.is.null&select=id,project_id,status,progress&limit=5000"),
-                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
-                  (200..<300).contains(h.statusCode) else { return [] }
-            return (try? decoder.decode([TaskLight].self, from: d)) ?? []
-        }()
-        async let memsReq: [MemLight] = {
-            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/team_members?select=project_id&limit=5000"),
-                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
-                  (200..<300).contains(h.statusCode) else { return [] }
-            return (try? decoder.decode([MemLight].self, from: d)) ?? []
-        }()
-        async let subsReq: [SubLight] = {
-            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/projects?parent_id=not.is.null&select=id,parent_id&limit=2000"),
-                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
-                  (200..<300).contains(h.statusCode) else { return [] }
-            return (try? decoder.decode([SubLight].self, from: d)) ?? []
-        }()
+        var allItems: [ItemLight] = []
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?select=id,project_id,parent_id,status,completion_percentage&limit=5000"),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode) {
+            allItems = (try? decoder.decode([ItemLight].self, from: d)) ?? []
+        }
 
-        let allItems = await itemsReq
-        let allTasks = await tasksReq
-        let allMems = await memsReq
-        let allSubs = await subsReq
+        var allTasks: [TaskLight] = []
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?project_id=not.is.null&select=id,project_id,status,progress&limit=5000"),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode) {
+            allTasks = (try? decoder.decode([TaskLight].self, from: d)) ?? []
+        }
+
+        var allMems: [MemLight] = []
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/team_members?select=project_id&limit=5000"),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode) {
+            allMems = (try? decoder.decode([MemLight].self, from: d)) ?? []
+        }
+
+        var allSubs: [SubLight] = []
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/projects?parent_id=not.is.null&select=id,parent_id&limit=2000"),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode) {
+            allSubs = (try? decoder.decode([SubLight].self, from: d)) ?? []
+        }
 
         let subsByParent = Dictionary(grouping: allSubs.filter { !($0.parent_id ?? "").isEmpty }, by: { $0.parent_id! })
         let itemsByProj = Dictionary(grouping: allItems, by: { $0.project_id })
@@ -684,7 +682,7 @@ actor SupabaseApi {
             result.append(IncompleteWorkItem(id: "sub_\(s.id)", kind: "sub_project", title: s.name, projectId: s.id, projectName: s.name, isSubProjectWork: true, status: s.status ?? "planning", progress: 0))
         }
         if let u = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?project_id=in.(\(targetIds))&select=id,project_id,item_name,status,completion_percentage&limit=1000"),
-           let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
            (200..<300).contains(h.statusCode),
            let items = try? decoder.decode([ProjectItem].self, from: d) {
             for it in items where it.status != "completed" && it.status != "cancelled" && it.completion_percentage < 100 {
@@ -692,7 +690,7 @@ actor SupabaseApi {
             }
         }
         if let u = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?project_id=in.(\(targetIds))&select=*&limit=1000"),
-           let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+           let (d, h) = try? await executeAuthed(makeReq: { t in self.makeRequest(u, method: "GET", token: t) }),
            (200..<300).contains(h.statusCode),
            let tList = try? decoder.decode([HrTask].self, from: d) {
             for tk in tList where tk.status != "completed" && tk.status != "declined" {
@@ -1068,7 +1066,7 @@ actor SupabaseApi {
             "platform": "ios"
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: dict),
-              let (_, http) = try? await executeAuthed({ t in
+              let (_, http) = try? await executeAuthed(makeReq: { t in
                   self.makeRequest(url, method: "POST", token: t, body: body, prefer: "resolution=merge-duplicates,return=minimal")
               }) else {
             return false
@@ -1093,7 +1091,7 @@ actor SupabaseApi {
         let idsParam = cleanIds.joined(separator: ",")
         let urlStr = "\(Config.supabaseURL)/rest/v1/profiles?id=in.(\(idsParam))&select=id,full_name&limit=500"
         guard let url = URL(string: urlStr),
-              let (data, http) = try? await executeAuthed({ t in self.makeRequest(url, method: "GET", token: t) }),
+              let (data, http) = try? await executeAuthed(makeReq: { t in self.makeRequest(url, method: "GET", token: t) }),
               (200..<300).contains(http.statusCode) else {
             return [:]
         }
@@ -1110,7 +1108,7 @@ actor SupabaseApi {
 
     private func queryFirstField(path: String, field: String) async -> String? {
         guard let url = URL(string: "\(Config.supabaseURL)/rest/v1/\(path)") else { return nil }
-        guard let (data, http) = try? await executeAuthed({ t in self.makeRequest(url, method: "GET", token: t) }),
+        guard let (data, http) = try? await executeAuthed(makeReq: { t in self.makeRequest(url, method: "GET", token: t) }),
               (200..<300).contains(http.statusCode),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               let val = arr.first?[field] as? String,

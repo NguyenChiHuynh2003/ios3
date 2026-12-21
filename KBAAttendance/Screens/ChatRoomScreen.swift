@@ -121,7 +121,8 @@ struct ChatRoomScreen: View {
         while isPolling {
             do {
                 let fresh = try await SupabaseApi.shared.getMessages(conversationId: conversationId)
-                let missingIds = fresh.map { $0.sender_id }.filter { senderNames[$0] == nil }
+                let currentNames = await MainActor.run { senderNames }
+                let missingIds = fresh.map { $0.sender_id }.filter { currentNames[$0] == nil }
                 if !missingIds.isEmpty {
                     let fetched = await SupabaseApi.shared.getSenderNames(userIds: missingIds)
                     await MainActor.run {
