@@ -121,12 +121,14 @@ struct ChatRoomScreen: View {
         while isPolling {
             do {
                 let fresh = try await SupabaseApi.shared.getMessages(conversationId: conversationId)
-                let currentNames = await MainActor.run { senderNames }
+                let currentNames = senderNames
                 let missingIds = fresh.map { $0.sender_id }.filter { currentNames[$0] == nil }
                 if !missingIds.isEmpty {
                     let fetched = await SupabaseApi.shared.getSenderNames(userIds: missingIds)
+                    var updatedNames = currentNames
+                    for (k, v) in fetched { updatedNames[k] = v }
                     await MainActor.run {
-                        for (k, v) in fetched { senderNames[k] = v }
+                        senderNames = updatedNames
                     }
                 }
                 await MainActor.run {
