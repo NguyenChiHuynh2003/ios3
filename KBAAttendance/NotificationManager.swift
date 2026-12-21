@@ -2,6 +2,10 @@ import Foundation
 import UserNotifications
 import UIKit
 
+extension Notification.Name {
+    static let kbaPushReceived = Notification.Name("kbaPushReceived")
+}
+
 final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationManager()
 
@@ -15,50 +19,66 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
             if let error = error {
                 print("Notification permission error: \(error)")
-            } else {
-                print("Notification permission granted: \(granted)")
-                if granted {
-                    self.scheduleDailyAttendanceReminder()
-                }
+            } else if granted {
+                self.scheduleDailyAttendanceReminder()
             }
         }
     }
 
     func scheduleDailyAttendanceReminder() {
         let center = UNUserNotificationCenter.current()
-        let identifier = "kba_daily_attendance_reminder"
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        let oldIdentifier = "kba_daily_attendance_reminder"
+        let weekdayIds = (2...7).map { "kba_daily_attendance_reminder_\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: [oldIdentifier] + weekdayIds)
 
         let content = UNMutableNotificationContent()
-        content.title = "KBA Chấm công"
-        content.body = "Đã đến giờ làm việc! Đừng quên chấm công buổi sáng nhé."
+        content.title = "KBA - Nhắc chấm công"
+        content.body = "Đã quá 8:05, bạn hãy mở app để chấm công ngay."
         content.sound = .default
 
-        var dateComponents = DateComponents()
-        dateComponents.hour = 8
-        dateComponents.minute = 5
+        // Chỉ nhắc từ Thứ 2 (weekday = 2) đến Thứ 7 (weekday = 7), nghỉ Chủ nhật (weekday = 1)
+        for weekday in 2...7 {
+            var dateComponents = DateComponents()
+            dateComponents.weekday = weekday
+            dateComponents.hour = 8
+            dateComponents.minute = 5
+            dateComponents.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
 
-        let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: true)
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: true)
+            let request = UNNotificationRequest(
+                identifier: "kba_daily_attendance_reminder_\(weekday)",
+                content: content,
+                trigger: trigger
+            )
 
-        center.add(request) { error in
-            if let err = error {
-                print("Failed to schedule daily reminder: \(err)")
+            center.add(request) { error in
+                if let err = error {
+                    print("Failed to schedule daily reminder (\(weekday)): \(err)")
+                }
             }
         }
     }
 
-    // Present banner, sound, and badge even when app is in foreground
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        NotificationCenter.default.post(name: .kbaPushReceived, object: notification.request.content.userInfo)
         if #available(iOS 14.0, *) {
             completionHandler([.banner, .sound, .badge, .list])
         } else {
             completionHandler([.alert, .sound, .badge])
         }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        NotificationCenter.default.post(name: .kbaPushReceived, object: response.notification.request.content.userInfo)
+        completionHandler()
     }
 
     func triggerMessageNotification(title: String, body: String, conversationId: String) {
@@ -71,7 +91,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let request = UNNotificationRequest(
             identifier: "msg_\(UUID().uuidString)",
             content: content,
-            trigger: nil // Deliver immediately
+            trigger: nil
         )
 
         UNUserNotificationCenter.current().add(request) { error in
@@ -80,7 +100,28 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
         }
 
-        // Also trigger sound directly to ensure audible playback
+        SoundManager.shared.playMessageSound()
+    }
+
+    func triggerSystemNotification(id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title.isEmpty ? "Thông báo KBA" : title
+        content.body = body.isEmpty ? "Bạn có thông báo mới" : body
+        content.sound = UNNotificationSound(named: UNNotificationSoundName("message_sound.mp3"))
+        content.userInfo = ["notifId": id]
+
+        let request = UNNotificationRequest(
+            identifier: "notif_\(id)",
+            content: content,
+            trigger: nil
+        )
+
+        UNUserNotificationCenter.current().add(request) { error in
+            if let err = error {
+                print("Failed to add system notification: \(err)")
+            }
+        }
+
         SoundManager.shared.playMessageSound()
     }
 }

@@ -1,9 +1,9 @@
-// !$*UTF8*$!
+﻿// !$*UTF8*$!
 {
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 55;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -14,6 +14,7 @@
 		70A8A906B5957B370DF2CEF0 /* GuideScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E9AE9D45DED57E87C5EC3D1 /* GuideScreen.swift */; };
 		1A79B2E265B18A64429CC5F0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B9EA30AEDA4AE45048AD195 /* HistoryScreen.swift */; };
 		13C4AE17F5FD634B31FC3C5E /* HomeScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1F66A9F371B8F37016EC4B4 /* HomeScreen.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* NotificationsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* NotificationsScreen.swift */; };
 		BA10EA09663EEFD1E7D54597 /* LeaveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53530851BCCC68A7FC22E53A /* LeaveScreen.swift */; };
 		AD8365BB69365F0532CD4A99 /* LoginScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD7E64DE5CFE8B9506C57148 /* LoginScreen.swift */; };
 		C5D3BDA572E4C68ECF79BA1E /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53E40A5C28F2F2B7CC67DC26 /* SessionStore.swift */; };
@@ -46,6 +47,7 @@
 		3E9AE9D45DED57E87C5EC3D1 /* GuideScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideScreen.swift; sourceTree = "<group>"; };
 		9B9EA30AEDA4AE45048AD195 /* HistoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
 		F1F66A9F371B8F37016EC4B4 /* HomeScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreen.swift; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C6D /* NotificationsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsScreen.swift; sourceTree = "<group>"; };
 		53530851BCCC68A7FC22E53A /* LeaveScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeaveScreen.swift; sourceTree = "<group>"; };
 		AD7E64DE5CFE8B9506C57148 /* LoginScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginScreen.swift; sourceTree = "<group>"; };
 		53E40A5C28F2F2B7CC67DC26 /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 				3E9AE9D45DED57E87C5EC3D1 /* GuideScreen.swift */,
 				9B9EA30AEDA4AE45048AD195 /* HistoryScreen.swift */,
 				F1F66A9F371B8F37016EC4B4 /* HomeScreen.swift */,
+				B2C3D4E5F60718293A4B5C6D /* NotificationsScreen.swift */,
 				53530851BCCC68A7FC22E53A /* LeaveScreen.swift */,
 				AD7E64DE5CFE8B9506C57148 /* LoginScreen.swift */,
 				A1000003B000000000000003 /* CreateLeaveScreen.swift */,
@@ -173,16 +176,17 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastSwiftUpdateCheck = 1420;
-				LastUpgradeCheck = 1420;
+				LastSwiftUpdateCheck = 1300;
+				LastUpgradeCheck = 1300;
 				TargetAttributes = {
 					CFFD53296CF7E828973E1624 = {
-						CreatedOnToolsVersion = 14.2;
+						CreatedOnToolsVersion = 13.0;
+						DevelopmentTeam = QJ79Z5L58C;
 					};
 				};
 			};
 			buildConfigurationList = 93A93C28DD71F1C9C4F07A29 /* Build configuration list for PBXProject "KBAAttendance" */;
-			compatibilityVersion = "Xcode 14.0";
+			compatibilityVersion = "Xcode 13.0";
 			developmentRegion = vi;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -224,6 +228,7 @@
 				70A8A906B5957B370DF2CEF0 /* GuideScreen.swift in Sources */,
 				1A79B2E265B18A64429CC5F0 /* HistoryScreen.swift in Sources */,
 				13C4AE17F5FD634B31FC3C5E /* HomeScreen.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* NotificationsScreen.swift in Sources */,
 				BA10EA09663EEFD1E7D54597 /* LeaveScreen.swift in Sources */,
 				AD8365BB69365F0532CD4A99 /* LoginScreen.swift in Sources */,
 				C5D3BDA572E4C68ECF79BA1E /* SessionStore.swift in Sources */,
@@ -254,7 +259,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -294,7 +299,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
-				SWIFT_VERSION = 5.7;
+				SWIFT_VERSION = 5.5;
 				ENABLE_TESTABILITY = YES;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
@@ -315,7 +320,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -355,7 +360,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
-				SWIFT_VERSION = 5.7;
+				SWIFT_VERSION = 5.5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -372,7 +377,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = QJ79Z5L58C;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = KBAAttendance/Info.plist;
@@ -383,7 +388,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = vn.kba2018.attendance;
+				PRODUCT_BUNDLE_IDENTIFIER = com.kba2018.chamcong;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -396,9 +401,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Distribution";
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = QJ79Z5L58C;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = KBAAttendance/Info.plist;
@@ -409,8 +415,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = vn.kba2018.attendance;
+				PRODUCT_BUNDLE_IDENTIFIER = com.kba2018.chamcong;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "KBA_AppStore";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;

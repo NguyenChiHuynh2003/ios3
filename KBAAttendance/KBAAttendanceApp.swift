@@ -6,9 +6,7 @@ struct KBAAttendanceApp: App {
     @StateObject private var chatSync = ChatSyncService.shared
 
     init() {
-        // Brand: primary green
         UINavigationBar.appearance().tintColor = UIColor(red: 0.07, green: 0.45, blue: 0.20, alpha: 1)
-        // Setup notification permissions and delegate
         NotificationManager.shared.setup()
     }
 
@@ -21,15 +19,12 @@ struct KBAAttendanceApp: App {
                     store.load()
                     let s = store.session
                     await SupabaseApi.shared.setTokens(token: s.token, refresh: s.refreshToken)
+                    await SupabaseApi.shared.setSavedCredentials(email: s.savedEmail, password: s.savedPassword)
                     await SupabaseApi.shared.setOnTokensRefreshed { [weak store] access, refresh in
                         await MainActor.run { store?.updateTokens(token: access, refresh: refresh) }
                     }
-                    await SupabaseApi.shared.setOnAuthExpired { [weak store] in
-                        await MainActor.run {
-                            ChatSyncService.shared.stop()
-                            store?.clear()
-                        }
-                    }
+                    // Không tự động đăng xuất người dùng; chỉ đăng xuất khi người dùng tự bấm Đăng xuất
+                    await SupabaseApi.shared.setOnAuthExpired { }
                     if let uid = s.userId, store.isLoggedIn {
                         ChatSyncService.shared.start(userId: uid)
                     }

@@ -13,6 +13,8 @@ final class SessionStore: ObservableObject {
         var department: String?
         var canEditModules: [String] = []
         var allowedModules: [String] = []
+        var savedEmail: String?
+        var savedPassword: String?
     }
 
     @Published private(set) var session = Session()
@@ -28,6 +30,8 @@ final class SessionStore: ObservableObject {
     private let kDep = "kba.dep"
     private let kCanEditModules = "kba.canEditModules"
     private let kAllowedModules = "kba.allowedModules"
+    private let kEmail = "kba.savedEmail"
+    private let kPass = "kba.savedPass"
 
     func load() {
         let canEditStr = d.string(forKey: kCanEditModules) ?? ""
@@ -45,9 +49,17 @@ final class SessionStore: ObservableObject {
             position: d.string(forKey: kPos),
             department: d.string(forKey: kDep),
             canEditModules: canEdit,
-            allowedModules: allowed
+            allowedModules: allowed,
+            savedEmail: d.string(forKey: kEmail),
+            savedPassword: d.string(forKey: kPass)
         )
         isLoading = false
+    }
+
+    func saveCredentials(email: String, password: String) {
+        d.set(email, forKey: kEmail)
+        d.set(password, forKey: kPass)
+        load()
     }
 
     var isLoggedIn: Bool {
@@ -83,7 +95,7 @@ final class SessionStore: ObservableObject {
     }
 
     func clear() {
-        [kToken, kRefresh, kUser, kEmpId, kEmpName, kPos, kDep, kCanEditModules, kAllowedModules].forEach { d.removeObject(forKey: $0) }
+        [kToken, kRefresh, kUser, kEmpId, kEmpName, kPos, kDep, kCanEditModules, kAllowedModules, kEmail, kPass].forEach { d.removeObject(forKey: $0) }
         load()
     }
 }

@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct LoginScreen: View {
     @EnvironmentObject var store: SessionStore
@@ -74,6 +74,7 @@ struct LoginScreen: View {
                     return
                 }
                 await SupabaseApi.shared.setTokens(token: token, refresh: res.refresh_token)
+                await SupabaseApi.shared.setSavedCredentials(email: loginEmail, password: loginPassword)
                 guard let emp = try await SupabaseApi.shared.getMyEmployee(userId: uid) else {
                     await MainActor.run {
                         error = "Không tìm thấy hồ sơ nhân viên"
@@ -90,6 +91,7 @@ struct LoginScreen: View {
                 }
                 let perms = (try? await SupabaseApi.shared.getUserPermissions(userId: uid)) ?? UserPermissionsResult()
                 await MainActor.run {
+                    store.saveCredentials(email: loginEmail, password: loginPassword)
                     store.save(token: token, refresh: res.refresh_token, userId: uid, empId: emp.id, name: emp.full_name, pos: emp.position, dep: emp.department)
                     store.savePermissions(allowed: perms.allowed_modules, canEdit: perms.can_edit_modules)
                     loading = false

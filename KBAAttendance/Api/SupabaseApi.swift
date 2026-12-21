@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 enum SupabaseError: Error, LocalizedError {
     case authExpired
@@ -18,12 +18,18 @@ actor SupabaseApi {
 
     private(set) var currentToken: String?
     private(set) var currentRefreshToken: String?
+    private(set) var savedEmail: String?
+    private(set) var savedPassword: String?
     var onTokensRefreshed: ((String, String?) async -> Void)?
     var onAuthExpired: (() async -> Void)?
 
     func setTokens(token: String?, refresh: String?) {
         self.currentToken = token
         self.currentRefreshToken = refresh
+    }
+    func setSavedCredentials(email: String?, password: String?) {
+        self.savedEmail = email
+        self.savedPassword = password
     }
     func setOnTokensRefreshed(_ cb: @escaping (String, String?) async -> Void) { self.onTokensRefreshed = cb }
     func setOnAuthExpired(_ cb: @escaping () async -> Void) { self.onAuthExpired = cb }
@@ -56,20 +62,31 @@ actor SupabaseApi {
     }
 
     private func refreshAccessToken() async -> String? {
-        guard let rt = currentRefreshToken, !rt.isEmpty else { return nil }
-        let url = URL(string: "\(Config.supabaseURL)/auth/v1/token?grant_type=refresh_token")!
-        let body = try? JSONSerialization.data(withJSONObject: ["refresh_token": rt])
-        let req = makeRequest(url, method: "POST", token: nil, body: body)
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-            let auth = try decoder.decode(AuthResponse.self, from: data)
-            guard let newAccess = auth.access_token else { return nil }
-            currentToken = newAccess
-            if let nr = auth.refresh_token, !nr.isEmpty { currentRefreshToken = nr }
-            await onTokensRefreshed?(newAccess, auth.refresh_token)
-            return newAccess
-        } catch { return nil }
+        if let rt = currentRefreshToken, !rt.isEmpty {
+            let url = URL(string: "\(Config.supabaseURL)/auth/v1/token?grant_type=refresh_token")!
+            let body = try? JSONSerialization.data(withJSONObject: ["refresh_token": rt])
+            let req = makeRequest(url, method: "POST", token: nil, body: body)
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let auth = try? decoder.decode(AuthResponse.self, from: data),
+               let newAccess = auth.access_token {
+                currentToken = newAccess
+                if let nr = auth.refresh_token, !nr.isEmpty { currentRefreshToken = nr }
+                await onTokensRefreshed?(newAccess, auth.refresh_token)
+                return newAccess
+            }
+        }
+        // Nếu refresh token hết hạn/xoay vòng, tự động đăng nhập lại bằng thông tin đã lưu
+        if let em = savedEmail, !em.isEmpty, let pw = savedPassword, !pw.isEmpty,
+           let reAuth = try? await signIn(email: em, password: pw),
+           let reAccess = reAuth.access_token, !reAccess.isEmpty {
+            currentToken = reAccess
+            if let nr = reAuth.refresh_token, !nr.isEmpty { currentRefreshToken = nr }
+            await onTokensRefreshed?(reAccess, reAuth.refresh_token)
+            return reAccess
+        }
+        return nil
     }
 
     private func executeAuthed(makeReq: (String) -> URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -433,6 +450,258 @@ actor SupabaseApi {
         return (200..<300).contains(http.statusCode)
     }
 
+    func getProjectItems(projectId: String) async throws -> [ProjectItem] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/project_items?project_id=eq.\(projectId)&select=id,project_id,item_name,description,status,completion_percentage,start_date,end_date,parent_id,stage,substage,sort_order,quantity,unit,unit_price,total_price,last_update_reason,created_at&order=sort_order.asc,created_at.asc&limit=500"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([ProjectItem].self, from: data)) ?? []
+    }
+
+    func getProjectById(projectId: String) async throws -> Project? {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/projects?id=eq.\(projectId)&select=*&limit=1"
+        guard let url = URL(string: urlStr) else { return nil }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return nil }
+        return (try? decoder.decode([Project].self, from: data))?.first
+    }
+
+    func createProject(payload: CreateProjectPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/projects")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func updateProject(projectId: String, payload: UpdateProjectPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/projects?id=eq.\(projectId)")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func addProjectMember(payload: CreateTeamMemberPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/team_members")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func updateProjectMemberRole(memberId: String, role: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/team_members?id=eq.\(memberId)")!
+        let body = try JSONSerialization.data(withJSONObject: ["role": role])
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func removeProjectMember(memberId: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/team_members?id=eq.\(memberId)")!
+        let (_, http) = try await executeAuthed { t in self.makeRequest(url, method: "DELETE", token: t) }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func createProjectItem(payload: CreateProjectItemPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_items")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func updateProjectItem(itemId: String, payload: UpdateProjectItemPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?id=eq.\(itemId)")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func updateProjectItemProgress(itemId: String, progress: Int, statusOverride: String? = nil, reason: String = "Cập nhật tiến độ trên ứng dụng di động") async throws -> Bool {
+        let (newStatus, newPct) = ProjectPipeline.normalizeProgress(status: statusOverride ?? "in_progress", pct: progress)
+        let payload = UpdateProjectItemPayload(status: newStatus, completion_percentage: newPct, last_update_reason: reason)
+        return try await updateProjectItem(itemId: itemId, payload: payload)
+    }
+
+    func deleteProjectItem(itemId: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?id=eq.\(itemId)")!
+        let (_, http) = try await executeAuthed { t in self.makeRequest(url, method: "DELETE", token: t) }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func getWorkGroups(projectId: String) async throws -> [ProjectWorkGroup] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/project_work_groups?project_id=eq.\(projectId)&select=*&order=sort_order.asc&limit=200"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([ProjectWorkGroup].self, from: data)) ?? []
+    }
+
+    func createWorkGroup(payload: CreateWorkGroupPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_work_groups")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func getInventoryItems() async throws -> [InventoryItemRef] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/inventory_items?select=id,product_code,product_name,unit,stock_quantity&order=product_name.asc&limit=500"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([InventoryItemRef].self, from: data)) ?? []
+    }
+
+    func getProjectMaterials(projectId: String) async throws -> [(ProjectMaterial, InventoryItemRef?)] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/project_materials?project_id=eq.\(projectId)&select=*&order=created_at.desc&limit=200"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        let mats = (try? decoder.decode([ProjectMaterial].self, from: data)) ?? []
+        let invs = (try? await getInventoryItems()) ?? []
+        let invMap = Dictionary(uniqueKeysWithValues: invs.map { ($0.id, $0) })
+        return mats.map { ($0, invMap[$0.inventory_item_id]) }
+    }
+
+    func addProjectMaterial(payload: CreateProjectMaterialPayload) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_materials")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func deleteProjectMaterial(materialId: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/project_materials?id=eq.\(materialId)")!
+        let (_, http) = try await executeAuthed { t in self.makeRequest(url, method: "DELETE", token: t) }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func getProjectAssets(projectId: String) async throws -> [ProjectAssetAllocation] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/asset_allocations?project_id=eq.\(projectId)&select=id,quantity,allocation_date,purpose,status,allocated_to_name,recipient_name,recipient_status,allocation_code,asset_master_data(asset_id,asset_name,unit)&order=allocation_date.desc&limit=200"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([ProjectAssetAllocation].self, from: data)) ?? []
+    }
+
+    func getProjectSummaries(projectIds: [String]) async -> [String: ProjectSummaryStats] {
+        guard !projectIds.isEmpty else { return [:] }
+        struct ItemLight: Decodable { let id: String; let project_id: String; let parent_id: String?; let status: String?; let completion_percentage: Int? }
+        struct TaskLight: Decodable { let id: String; let project_id: String?; let status: String?; let progress: Int? }
+        struct MemLight: Decodable { let project_id: String }
+        struct SubLight: Decodable { let id: String; let parent_id: String? }
+
+        async let itemsReq: [ItemLight] = {
+            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?select=id,project_id,parent_id,status,completion_percentage&limit=5000"),
+                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+                  (200..<300).contains(h.statusCode) else { return [] }
+            return (try? decoder.decode([ItemLight].self, from: d)) ?? []
+        }()
+        async let tasksReq: [TaskLight] = {
+            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?project_id=not.is.null&select=id,project_id,status,progress&limit=5000"),
+                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+                  (200..<300).contains(h.statusCode) else { return [] }
+            return (try? decoder.decode([TaskLight].self, from: d)) ?? []
+        }()
+        async let memsReq: [MemLight] = {
+            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/team_members?select=project_id&limit=5000"),
+                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+                  (200..<300).contains(h.statusCode) else { return [] }
+            return (try? decoder.decode([MemLight].self, from: d)) ?? []
+        }()
+        async let subsReq: [SubLight] = {
+            guard let u = URL(string: "\(Config.supabaseURL)/rest/v1/projects?parent_id=not.is.null&select=id,parent_id&limit=2000"),
+                  let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+                  (200..<300).contains(h.statusCode) else { return [] }
+            return (try? decoder.decode([SubLight].self, from: d)) ?? []
+        }()
+
+        let allItems = await itemsReq
+        let allTasks = await tasksReq
+        let allMems = await memsReq
+        let allSubs = await subsReq
+
+        let subsByParent = Dictionary(grouping: allSubs.filter { !($0.parent_id ?? "").isEmpty }, by: { $0.parent_id! })
+        let itemsByProj = Dictionary(grouping: allItems, by: { $0.project_id })
+        let tasksByProj = Dictionary(grouping: allTasks.filter { $0.project_id != nil }, by: { $0.project_id! })
+        let memsByProj = Dictionary(grouping: allMems, by: { $0.project_id })
+
+        var result: [String: ProjectSummaryStats] = [:]
+        for pid in projectIds {
+            let subIds = (subsByParent[pid] ?? []).map { $0.id }
+            let targetIds = [pid] + subIds
+            let projItems = targetIds.flatMap { itemsByProj[$0] ?? [] }
+            let parentItemIds = Set(projItems.compactMap { $0.parent_id })
+            let leafItems = projItems.filter { !parentItemIds.contains($0.id) }
+            let effectiveItems = leafItems.isEmpty ? projItems : leafItems
+            let projTasks = targetIds.flatMap { tasksByProj[$0] ?? [] }
+
+            var stats = ProjectSummaryStats(memberCount: memsByProj[pid]?.count ?? 0, subProjectCount: subIds.count)
+            if !effectiveItems.isEmpty {
+                let sum = effectiveItems.reduce(0) { acc, it in
+                    let norm = ProjectPipeline.normalizeProgress(status: it.status ?? "pending", pct: it.completion_percentage ?? 0)
+                    return acc + norm.1
+                }
+                stats.progress = min(100, max(0, sum / effectiveItems.count))
+                stats.totalTasks = effectiveItems.count
+                stats.completedTasks = effectiveItems.filter { $0.status == "completed" || ($0.completion_percentage ?? 0) >= 100 }.count
+                stats.inProgressTasks = effectiveItems.filter { $0.status == "in_progress" || ((1...99).contains($0.completion_percentage ?? 0)) }.count
+                stats.pendingTasks = max(0, stats.totalTasks - stats.completedTasks - stats.inProgressTasks)
+            } else if !projTasks.isEmpty {
+                let sum = projTasks.reduce(0) { $0 + min(100, max(0, $1.progress ?? 0)) }
+                stats.progress = min(100, max(0, sum / projTasks.count))
+                stats.totalTasks = projTasks.count
+                stats.completedTasks = projTasks.filter { $0.status == "completed" || ($0.progress ?? 0) >= 100 }.count
+                stats.inProgressTasks = projTasks.filter { $0.status == "in_progress" || ((1...99).contains($0.progress ?? 0)) }.count
+                stats.pendingTasks = max(0, stats.totalTasks - stats.completedTasks - stats.inProgressTasks)
+            }
+            result[pid] = stats
+        }
+        return result
+    }
+
+    private func nullOrEmpty(_ s: String?) -> String { s ?? "__nil__" }
+
+    func fetchIncompleteProjectWork(projectId: String) async -> [IncompleteWorkItem] {
+        let subs = (try? await getSubProjects(parentProjectId: projectId)) ?? []
+        let targetIds = ([projectId] + subs.map { $0.id }).joined(separator: ",")
+        var result: [IncompleteWorkItem] = []
+
+        for s in subs where s.status != "completed" {
+            result.append(IncompleteWorkItem(id: "sub_\(s.id)", kind: "sub_project", title: s.name, projectId: s.id, projectName: s.name, isSubProjectWork: true, status: s.status ?? "planning", progress: 0))
+        }
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/project_items?project_id=in.(\(targetIds))&select=id,project_id,item_name,status,completion_percentage&limit=1000"),
+           let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode),
+           let items = try? decoder.decode([ProjectItem].self, from: d) {
+            for it in items where it.status != "completed" && it.status != "cancelled" && it.completion_percentage < 100 {
+                result.append(IncompleteWorkItem(id: "item_\(it.id)", kind: "project_item", title: it.item_name, projectId: it.project_id, projectName: nil, isSubProjectWork: it.project_id != projectId, status: it.status, progress: it.completion_percentage))
+            }
+        }
+        if let u = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?project_id=in.(\(targetIds))&select=*&limit=1000"),
+           let (d, h) = try? await executeAuthed({ t in self.makeRequest(u, method: "GET", token: t) }),
+           (200..<300).contains(h.statusCode),
+           let tList = try? decoder.decode([HrTask].self, from: d) {
+            for tk in tList where tk.status != "completed" && tk.status != "declined" {
+                result.append(IncompleteWorkItem(id: "task_\(tk.id)", kind: "hr_task", title: tk.title, projectId: tk.project_id ?? projectId, projectName: tk.project_name, isSubProjectWork: (tk.project_id ?? projectId) != projectId, status: tk.status, progress: tk.progress))
+            }
+        }
+        return result
+    }
+
     func deleteProject(projectId: String) async throws -> Bool {
         // Try RPC delete_project first
         let rpcUrl = URL(string: "\(Config.supabaseURL)/rest/v1/rpc/delete_project")!
@@ -453,13 +722,23 @@ actor SupabaseApi {
 
     // MARK: - Task APIs
     func getTasks() async throws -> [HrTask] {
-        let urlStr = "\(Config.supabaseURL)/rest/v1/hr_tasks?select=*&order=created_at.desc&limit=200"
+        let urlStr = "\(Config.supabaseURL)/rest/v1/hr_tasks?select=*&order=created_at.desc&limit=300"
         guard let url = URL(string: urlStr) else { return [] }
         let (data, http) = try await executeAuthed { t in
             self.makeRequest(url, method: "GET", token: t)
         }
         guard (200..<300).contains(http.statusCode) else { return [] }
         return (try? decoder.decode([HrTask].self, from: data)) ?? []
+    }
+
+    func getTaskCategories() async throws -> [TaskCategory] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/task_categories?select=*&order=sort_order.asc,name.asc&limit=100"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "GET", token: t)
+        }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([TaskCategory].self, from: data)) ?? []
     }
 
     func getAssignees(taskIds: [String]) async throws -> [HrTaskAssignee] {
@@ -486,7 +765,7 @@ actor SupabaseApi {
 
     func createTask(
         payload: CreateTaskPayload,
-        ownerEmployeeId: String?,
+        ownerEmployeeIds: [String],
         collaboratorEmployeeIds: [String],
         employees: [Employee]
     ) async throws -> Bool {
@@ -502,14 +781,14 @@ actor SupabaseApi {
         let empMap = Dictionary(uniqueKeysWithValues: employees.map { ($0.id, $0) })
         var assigneesToInsert: [CreateAssigneePayload] = []
 
-        if let oid = ownerEmployeeId, !oid.isEmpty {
+        for oid in ownerEmployeeIds where !oid.isEmpty {
             let uid = empMap[oid]?.user_id
             assigneesToInsert.append(CreateAssigneePayload(task_id: createdTaskId, employee_id: oid, user_id: uid, role: "owner", acceptance_status: "pending"))
         }
 
-        for cid in collaboratorEmployeeIds where !cid.isEmpty && cid != ownerEmployeeId {
+        for cid in collaboratorEmployeeIds where !cid.isEmpty && !ownerEmployeeIds.contains(cid) {
             let uid = empMap[cid]?.user_id
-            assigneesToInsert.append(CreateAssigneePayload(task_id: createdTaskId, employee_id: cid, user_id: uid, role: "collaborator", acceptance_status: nil))
+            assigneesToInsert.append(CreateAssigneePayload(task_id: createdTaskId, employee_id: cid, user_id: uid, role: "collaborator", acceptance_status: "pending"))
         }
 
         if !assigneesToInsert.isEmpty {
@@ -521,6 +800,61 @@ actor SupabaseApi {
         }
 
         return true
+    }
+
+    func createTask(
+        payload: CreateTaskPayload,
+        ownerEmployeeId: String?,
+        collaboratorEmployeeIds: [String],
+        employees: [Employee]
+    ) async throws -> Bool {
+        let owners = (ownerEmployeeId?.isEmpty == false) ? [ownerEmployeeId!] : []
+        return try await createTask(payload: payload, ownerEmployeeIds: owners, collaboratorEmployeeIds: collaboratorEmployeeIds, employees: employees)
+    }
+
+    func updateTask(
+        taskId: String,
+        payload: UpdateTaskPayload,
+        ownerEmployeeIds: [String],
+        collaboratorEmployeeIds: [String],
+        employees: [Employee]
+    ) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
+        let body = try encoder.encode(payload)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        guard (200..<300).contains(http.statusCode) else { return false }
+
+        let delUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_task_assignees?task_id=eq.\(taskId)")!
+        _ = try? await executeAuthed { t in self.makeRequest(delUrl, method: "DELETE", token: t) }
+
+        let empMap = Dictionary(uniqueKeysWithValues: employees.map { ($0.id, $0) })
+        var assigneesToInsert: [CreateAssigneePayload] = []
+        for oid in ownerEmployeeIds where !oid.isEmpty {
+            assigneesToInsert.append(CreateAssigneePayload(task_id: taskId, employee_id: oid, user_id: empMap[oid]?.user_id, role: "owner", acceptance_status: "accepted"))
+        }
+        for cid in collaboratorEmployeeIds where !cid.isEmpty && !ownerEmployeeIds.contains(cid) {
+            assigneesToInsert.append(CreateAssigneePayload(task_id: taskId, employee_id: cid, user_id: empMap[cid]?.user_id, role: "collaborator", acceptance_status: "accepted"))
+        }
+        if !assigneesToInsert.isEmpty {
+            let aUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_task_assignees")!
+            let aBody = try encoder.encode(assigneesToInsert)
+            _ = try? await executeAuthed { t in
+                self.makeRequest(aUrl, method: "POST", token: t, body: aBody, prefer: "return=minimal")
+            }
+        }
+        return true
+    }
+
+    func deleteTask(taskId: String) async throws -> Bool {
+        let aUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_task_assignees?task_id=eq.\(taskId)")!
+        _ = try? await executeAuthed { t in self.makeRequest(aUrl, method: "DELETE", token: t) }
+        let rUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_task_reports?task_id=eq.\(taskId)")!
+        _ = try? await executeAuthed { t in self.makeRequest(rUrl, method: "DELETE", token: t) }
+        let tUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
+        let (_, http) = try await executeAuthed { t in self.makeRequest(tUrl, method: "DELETE", token: t) }
+        return (200..<300).contains(http.statusCode)
     }
 
     func respondAcceptance(
@@ -539,6 +873,7 @@ actor SupabaseApi {
             "acceptance_responded_at": nowIso,
             "status": taskStatus
         ]
+        if accepted { taskUpdate["progress"] = 10 }
         if let n = note { taskUpdate["acceptance_note"] = n }
 
         let taskUrl = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
@@ -565,8 +900,86 @@ actor SupabaseApi {
         return taskOk
     }
 
+    func submitTaskForReview(taskId: String, note: String, actorId: String, actorName: String) async throws -> Bool {
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        let updateDict: [String: Any] = [
+            "status": "pending_review",
+            "progress": 100,
+            "reported_progress": 100,
+            "submitted_at": nowIso,
+            "submitted_by": actorId,
+            "review_status": "pending"
+        ]
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
+        let body = try JSONSerialization.data(withJSONObject: updateDict)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        let ok = (200..<300).contains(http.statusCode)
+        if ok && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = try? await addReport(taskId: taskId, userId: actorId, reporterName: actorName, content: "[Báo hoàn thành] \(note)")
+        }
+        return ok
+    }
+
+    func reviewTask(
+        taskId: String,
+        approve: Bool,
+        score: Int? = nil,
+        rating: String? = nil,
+        note: String? = nil,
+        reviewerId: String? = nil,
+        reviewerName: String? = nil
+    ) async throws -> Bool {
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        var dict: [String: Any] = [
+            "reviewed_at": nowIso,
+            "review_note": (note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? note! : NSNull(),
+            "reviewed_by": reviewerId ?? NSNull()
+        ]
+        if let s = score { dict["review_score"] = max(0, min(100, s)) }
+        if let r = rating { dict["review_rating"] = r }
+        if approve {
+            dict["status"] = "completed"
+            dict["review_status"] = "approved"
+            dict["progress"] = 100
+        } else {
+            dict["status"] = "in_progress"
+            dict["review_status"] = "rework"
+            dict["progress"] = 80
+        }
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
+        let body = try JSONSerialization.data(withJSONObject: dict)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        let ok = (200..<300).contains(http.statusCode)
+        if ok, let rid = reviewerId, !rid.isEmpty {
+            let noteText = (note?.isEmpty == false) ? " - \(note!)" : ""
+            let reportContent = approve
+                ? "[Nghiệm thu ĐẠT] Điểm: \(score ?? 100)% (\(rating ?? "pass"))\(noteText)"
+                : "[Yêu cầu LÀM LẠI]\(noteText.isEmpty ? " - Yêu cầu chỉnh sửa lại nội dung" : noteText)"
+            _ = try? await addReport(taskId: taskId, userId: rid, reporterName: reviewerName ?? "Người quản lý", content: reportContent)
+        }
+        return ok
+    }
+
+    func reopenTask(taskId: String) async throws -> Bool {
+        let dict: [String: Any] = [
+            "status": "in_progress",
+            "progress": 80,
+            "review_status": NSNull()
+        ]
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/hr_tasks?id=eq.\(taskId)")!
+        let body = try JSONSerialization.data(withJSONObject: dict)
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
     func updateTaskProgress(taskId: String, progress: Int) async throws -> Bool {
-        let newStatus = progress >= 100 ? "completed" : "in_progress"
+        let newStatus = progress >= 100 ? "pending_review" : "in_progress"
         let updateDict: [String: Any] = [
             "progress": progress,
             "status": newStatus
@@ -577,6 +990,16 @@ actor SupabaseApi {
             self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
         }
         return (200..<300).contains(http.statusCode)
+    }
+
+    func getAllEmployees() async throws -> [Employee] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/employees?select=id,full_name,employee_code,position,department,user_id,is_active&order=full_name.asc&limit=1000"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "GET", token: t)
+        }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([Employee].self, from: data)) ?? []
     }
 
     func addReport(taskId: String, userId: String, reporterName: String, content: String) async throws -> Bool {
@@ -597,6 +1020,161 @@ actor SupabaseApi {
         }
         guard (200..<300).contains(http.statusCode) else { return [] }
         return (try? decoder.decode([Employee].self, from: data)) ?? []
+    }
+
+    // MARK: - Notifications & Unread Counts
+    func getNotifications(userId: String, limit: Int = 100) async throws -> [AppNotification] {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/notifications?user_id=eq.\(userId)&select=id,user_id,type,title,message,reference_id,is_read,created_at&order=created_at.desc&limit=\(limit)"
+        guard let url = URL(string: urlStr) else { return [] }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return [] }
+        return (try? decoder.decode([AppNotification].self, from: data)) ?? []
+    }
+
+    func getUnreadNotificationCount(userId: String) async throws -> Int {
+        let urlStr = "\(Config.supabaseURL)/rest/v1/notifications?user_id=eq.\(userId)&is_read=eq.false&select=id&limit=200"
+        guard let url = URL(string: urlStr) else { return 0 }
+        let (data, http) = try await executeAuthed { t in self.makeRequest(url, method: "GET", token: t) }
+        guard (200..<300).contains(http.statusCode) else { return 0 }
+        struct IdOnly: Decodable { let id: String }
+        return ((try? decoder.decode([IdOnly].self, from: data)) ?? []).count
+    }
+
+    func markNotificationAsRead(id: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/notifications?id=eq.\(id)")!
+        let body = try JSONSerialization.data(withJSONObject: ["is_read": true])
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func markAllNotificationsAsRead(userId: String) async throws -> Bool {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/notifications?user_id=eq.\(userId)&is_read=eq.false")!
+        let body = try JSONSerialization.data(withJSONObject: ["is_read": true])
+        let (_, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "PATCH", token: t, body: body, prefer: "return=minimal")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func registerPushToken(userId: String, fcmToken: String) async -> Bool {
+        let cleanToken = fcmToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !userId.isEmpty, !cleanToken.isEmpty else { return false }
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/user_push_tokens?on_conflict=user_id,token")!
+        let dict: [String: Any] = [
+            "user_id": userId,
+            "token": cleanToken,
+            "platform": "ios"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: dict),
+              let (_, http) = try? await executeAuthed({ t in
+                  self.makeRequest(url, method: "POST", token: t, body: body, prefer: "resolution=merge-duplicates,return=minimal")
+              }) else {
+            return false
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    func getChatUnreadCount() async throws -> Int {
+        let url = URL(string: "\(Config.supabaseURL)/rest/v1/rpc/chat_get_unread_count")!
+        let body = "{}".data(using: .utf8)
+        let (data, http) = try await executeAuthed { t in
+            self.makeRequest(url, method: "POST", token: t, body: body)
+        }
+        guard (200..<300).contains(http.statusCode) else { return 0 }
+        let s = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Int(s) ?? 0
+    }
+
+    func getSenderNames(userIds: [String]) async -> [String: String] {
+        let cleanIds = Array(Set(userIds.filter { !$0.isEmpty }))
+        guard !cleanIds.isEmpty else { return [:] }
+        let idsParam = cleanIds.joined(separator: ",")
+        let urlStr = "\(Config.supabaseURL)/rest/v1/profiles?id=in.(\(idsParam))&select=id,full_name&limit=500"
+        guard let url = URL(string: urlStr),
+              let (data, http) = try? await executeAuthed({ t in self.makeRequest(url, method: "GET", token: t) }),
+              (200..<300).contains(http.statusCode) else {
+            return [:]
+        }
+        struct ProfileRow: Decodable { let id: String; let full_name: String? }
+        let rows = (try? decoder.decode([ProfileRow].self, from: data)) ?? []
+        var map: [String: String] = [:]
+        for r in rows {
+            if let n = r.full_name, !n.isEmpty {
+                map[r.id] = n
+            }
+        }
+        return map
+    }
+
+    private func queryFirstField(path: String, field: String) async -> String? {
+        guard let url = URL(string: "\(Config.supabaseURL)/rest/v1/\(path)") else { return nil }
+        guard let (data, http) = try? await executeAuthed({ t in self.makeRequest(url, method: "GET", token: t) }),
+              (200..<300).contains(http.statusCode),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let val = arr.first?[field] as? String,
+              !val.isEmpty else {
+            return nil
+        }
+        return val
+    }
+
+    func resolveNotificationDestination(_ notif: AppNotification) async -> NotificationDestination? {
+        let refId = notif.reference_id ?? ""
+        let t = notif.safeType
+        let msg = notif.safeMessage
+
+        if t.hasPrefix("task_") || t == "hr_task" {
+            if !refId.isEmpty {
+                if let directTask = await queryFirstField(path: "hr_tasks?id=eq.\(refId)&select=id&limit=1", field: "id") {
+                    return .taskDetail(directTask)
+                }
+                if let assigneeTask = await queryFirstField(path: "hr_task_assignees?id=eq.\(refId)&select=task_id&limit=1", field: "task_id") {
+                    return .taskDetail(assigneeTask)
+                }
+            }
+            if let extracted = firstUUIDMatch(in: msg, pattern: "(?:hr-tasks/|taskId=|tasks/)([0-9a-fA-F-]{36})") {
+                return .taskDetail(extracted)
+            }
+            return .taskList
+        }
+        if t == "chat_mention" || t == "chat_message" {
+            return .chatList
+        }
+        if t.hasPrefix("leave_request") {
+            return .leave
+        }
+        if t.hasPrefix("project_") {
+            if !refId.isEmpty {
+                if let actPid = await queryFirstField(path: "project_item_activity?id=eq.\(refId)&select=project_id&limit=1", field: "project_id") {
+                    return .projectDetail(actPid)
+                }
+                if let itemPid = await queryFirstField(path: "project_items?id=eq.\(refId)&select=project_id&limit=1", field: "project_id") {
+                    return .projectDetail(itemPid)
+                }
+                if let taskPid = await queryFirstField(path: "hr_tasks?id=eq.\(refId)&select=project_id&limit=1", field: "project_id") {
+                    return .projectDetail(taskPid)
+                }
+                if let directPid = await queryFirstField(path: "projects?id=eq.\(refId)&select=id&limit=1", field: "id") {
+                    return .projectDetail(directPid)
+                }
+            }
+            if let extracted = firstUUIDMatch(in: msg, pattern: "(?:projects/|projectId=)([0-9a-fA-F-]{36})") {
+                return .projectDetail(extracted)
+            }
+            return .projectList
+        }
+        return nil
+    }
+
+    private func firstUUIDMatch(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
+              match.numberOfRanges > 1,
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[r])
     }
 }
 

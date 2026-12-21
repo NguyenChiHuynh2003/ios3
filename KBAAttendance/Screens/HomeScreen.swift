@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 private let vnTZ = TimeZone(identifier: "Asia/Ho_Chi_Minh")!
 
@@ -34,6 +34,8 @@ struct HomeScreen: View {
     @State private var msg: String?
     @State private var offSite = false
     @State private var notes = ""
+    @State private var unreadNotifCount = 0
+    @State private var unreadChatCount = 0
 
     var body: some View {
         NavigationView {
@@ -97,7 +99,13 @@ struct HomeScreen: View {
 
                     // 3. Chat nội bộ
                     NavigationLink(destination: ChatListScreen()) {
-                        navRow(icon: "bubble.left.and.bubble.right", title: "Chat nội bộ", sub: "Trò chuyện với đồng nghiệp", badge: chatSync.totalUnread)
+                        let chatBadge = max(chatSync.totalUnread, unreadChatCount)
+                        navRow(
+                            icon: "bubble.left.and.bubble.right",
+                            title: "Chat nội bộ",
+                            sub: chatBadge > 0 ? "\(chatBadge) tin nhắn chưa đọc" : "Trò chuyện với đồng nghiệp",
+                            badge: chatBadge
+                        )
                     }
 
                     // 4. Quản lý nhiệm vụ
@@ -146,14 +154,42 @@ struct HomeScreen: View {
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: { store.clear() }) {
-                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                    HStack(spacing: 12) {
+                        NavigationLink(destination: NotificationsScreen()) {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "bell.fill")
+                                    .font(.body)
+                                if unreadNotifCount > 0 {
+                                    Text(unreadNotifCount > 99 ? "99+" : "\(unreadNotifCount)")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.red)
+                                        .clipShape(Capsule())
+                                        .offset(x: 8, y: -6)
+                                }
+                            }
+                        }
+                        Button(action: {
+                            ChatSyncService.shared.stop()
+                            store.clear()
+                        }) {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                        }
                     }
                 }
+            }
+            .onAppear {
+                Task { await refreshBadges() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .kbaPushReceived)) { _ in
+                Task { await refreshBadges() }
             }
             .task {
                 await reload()
                 await checkPermissions()
+                await refreshBadges()
             }
         }
         .navigationViewStyle(.stack)
@@ -195,6 +231,16 @@ struct HomeScreen: View {
         guard let uid = store.session.userId, store.session.allowedModules.isEmpty else { return }
         if let perms = try? await SupabaseApi.shared.getUserPermissions(userId: uid) {
             store.savePermissions(allowed: perms.allowed_modules, canEdit: perms.can_edit_modules)
+        }
+    }
+
+    private func refreshBadges() async {
+        guard let uid = store.session.userId, !uid.isEmpty else { return }
+        if let nc = try? await SupabaseApi.shared.getUnreadNotificationCount(userId: uid) {
+            await MainActor.run { unreadNotifCount = nc }
+        }
+        if let cc = try? await SupabaseApi.shared.getChatUnreadCount() {
+            await MainActor.run { unreadChatCount = cc }
         }
     }
 

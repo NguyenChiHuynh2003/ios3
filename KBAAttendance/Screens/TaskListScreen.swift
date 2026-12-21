@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct TaskListScreen: View {
     @EnvironmentObject var store: SessionStore
@@ -6,461 +6,594 @@ struct TaskListScreen: View {
     @State private var tasks: [HrTask] = []
     @State private var assignees: [HrTaskAssignee] = []
     @State private var employees: [Employee] = []
+    @State private var projects: [Project] = []
+    @State private var categories: [TaskCategory] = []
     @State private var loading = true
+
+    // 4 chế độ xem: 0 = Theo dõi, 1 = Theo dự án, 2 = Lịch, 3 = Danh sách
+    @State private var selectedViewMode = 0
+
+    // Bộ lọc
     @State private var searchQuery = ""
-    @State private var selectedTab = 0 // 0: Tất cả / Của tôi, 1: Được giao, 2: Tôi giao
-    @State private var selectedStatusFilter = "all" // all, awaiting, in_progress, completed
+    @State private var selectedStatusFilter = "all"
+    @State private var selectedProjectFilter = "all"
+    @State private var showProjectFilter = false
+
+    // Tab 0 (Theo dõi theo nhân sự): 0 = Chờ nhận, 1 = Triển khai, 2 = Đánh giá / Hoàn thành
+    @State private var selectedPhase = 0
+    @State private var expandedPersonKeys: Set<String> = []
+
+    // Tab 2 (Lịch)
+    @State private var selectedCalDate = Date()
     @State private var showCreateTask = false
 
-    private var myUserId: String? {
-        store.session.userId
-    }
+    private let primaryGreen = Color(red: 0.18, green: 0.49, blue: 0.20)
 
-    private var myEmployeeId: String? {
-        store.session.employeeId
-    }
-
-    private var hasFullTaskPermission: Bool {
-        store.session.canEditModules.contains("hr-tasks")
-    }
+    private var myEmployeeId: String? { store.session.employeeId }
 
     private var empMap: [String: Employee] {
-        Dictionary(uniqueKeysWithValues: employees.map { ($0.id, $0) })
+        var map: [String: Employee] = [:]
+        for e in employees {
+            map[e.id] = e
+            if let uid = e.user_id, !uid.isEmpty {
+                map[uid] = e
+            }
+        }
+        return map
+    }
+
+    private var catMap: [String: TaskCategory] {
+        Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
     }
 
     private var assigneesByTask: [String: [HrTaskAssignee]] {
         Dictionary(grouping: assignees, by: { $0.task_id })
     }
 
-    private var visibleTasks: [HrTask] {
-        if hasFullTaskPermission {
-            return tasks
-        } else {
-            return tasks.filter { task in
-                task.created_by == myUserId ||
-                task.assigned_to == myEmployeeId ||
-                assigneesByTask[task.id]?.contains(where: { $0.employee_id == myEmployeeId || $0.user_id == myUserId }) == true
-            }
-        }
+    private var todayIso: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    private func isOverdue(_ t: HrTask) -> Bool {
+        if t.status == "completed" || t.status == "declined" { return false }
+        guard let due = t.due_date?.prefix(10), !due.isEmpty else { return false }
+        return String(due) < todayIso
     }
 
     private var filteredTasks: [HrTask] {
-        visibleTasks.filter { task in
-            // Tab filter
-            let matchesTab: Bool
-            switch selectedTab {
-            case 1: // Được giao
-                matchesTab = task.assigned_to == myEmployeeId ||
-                    assigneesByTask[task.id]?.contains(where: { $0.employee_id == myEmployeeId || $0.user_id == myUserId }) == true
-            case 2: // Tôi giao
-                matchesTab = task.created_by == myUserId
-            default:
-                matchesTab = true
-            }
-            if !matchesTab { return false }
-
-            // Status filter
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return tasks.filter { t in
+            let overdue = isOverdue(t)
             let matchesStatus: Bool
             switch selectedStatusFilter {
-            case "awaiting":
-                matchesStatus = task.status == "awaiting_acceptance" || task.status == "pending"
-            case "in_progress":
-                matchesStatus = task.status == "in_progress"
-            case "completed":
-                matchesStatus = task.status == "completed"
-            default:
-                matchesStatus = true
+            case "in_progress": matchesStatus = t.status == "in_progress" && !overdue
+            case "pending": matchesStatus = t.status == "pending"
+            case "awaiting_acceptance": matchesStatus = t.status == "awaiting_acceptance"
+            case "pending_review": matchesStatus = t.status == "pending_review"
+            case "completed": matchesStatus = t.status == "completed"
+            case "overdue": matchesStatus = overdue
+            default: matchesStatus = true
             }
             if !matchesStatus { return false }
 
-            // Search filter
-            let q = searchQuery.trimmingCharacters(in: .whitespaces).lowercased()
+            let matchesProject: Bool
+            switch selectedProjectFilter {
+            case "all": matchesProject = true
+            case "other": matchesProject = (t.project_id ?? "").isEmpty
+            default: matchesProject = t.project_id == selectedProjectFilter
+            }
+            if !matchesProject { return false }
+
             if q.isEmpty { return true }
-            let titleMatch = task.title.lowercased().contains(q)
-            let projMatch = (task.project_name ?? "").lowercased().contains(q)
-            let descMatch = (task.description ?? "").lowercased().contains(q)
-            return titleMatch || projMatch || descMatch
+            let assigneeMatch = (assigneesByTask[t.id] ?? []).contains { a in
+                let name = (a.employee_id.flatMap { empMap[$0]?.full_name } ?? a.user_id.flatMap { empMap[$0]?.full_name } ?? "").lowercased()
+                return name.contains(q)
+            }
+            let assignedName = t.assigned_to.flatMap { empMap[$0]?.full_name.lowercased() } ?? ""
+            return t.title.lowercased().contains(q)
+                || (t.description ?? "").lowercased().contains(q)
+                || (t.project_name ?? "").lowercased().contains(q)
+                || assignedName.contains(q)
+                || assigneeMatch
         }
     }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
-                // Primary Tabs: Tất cả | Được giao | Tôi giao
-                HStack(spacing: 0) {
-                    TabItemButton(
-                        title: hasFullTaskPermission ? "Tất cả (\(visibleTasks.count))" : "Của tôi (\(visibleTasks.count))",
-                        isSelected: selectedTab == 0
-                    ) { selectedTab = 0 }
-
-                    let assignedCount = visibleTasks.filter {
-                        $0.assigned_to == myEmployeeId ||
-                        assigneesByTask[$0.id]?.contains(where: { a in a.employee_id == myEmployeeId || a.user_id == myUserId }) == true
-                    }.count
-                    TabItemButton(title: "Được giao (\(assignedCount))", isSelected: selectedTab == 1) { selectedTab = 1 }
-
-                    let createdCount = visibleTasks.filter { $0.created_by == myUserId }.count
-                    TabItemButton(title: "Tôi giao (\(createdCount))", isSelected: selectedTab == 2) { selectedTab = 2 }
+                // 4 chế độ xem
+                Picker("Chế độ xem", selection: $selectedViewMode) {
+                    Text("Theo dõi").tag(0)
+                    Text("Theo dự án").tag(1)
+                    Text("Lịch").tag(2)
+                    Text("Danh sách").tag(3)
                 }
-                .padding(.top, 4)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
                 .background(Color(.secondarySystemBackground))
 
-                // Search & Filter chips
-                VStack(spacing: 8) {
+                // Tìm kiếm + lọc trạng thái
+                VStack(spacing: 6) {
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-                        TextField("Tìm kiếm nhiệm vụ, dự án…", text: $searchQuery)
+                        TextField("Tìm kiếm nhiệm vụ, nhân sự…", text: $searchQuery)
                         if !searchQuery.isEmpty {
-                            Button(action: { searchQuery = "" }) {
+                            Button { searchQuery = "" } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(9)
                     .background(Color(.systemGray6))
                     .cornerRadius(10)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            FilterChipButton(title: "Tất cả", isSelected: selectedStatusFilter == "all") { selectedStatusFilter = "all" }
-                            FilterChipButton(title: "Chờ nhận", isSelected: selectedStatusFilter == "awaiting") { selectedStatusFilter = "awaiting" }
-                            FilterChipButton(title: "Đang làm", isSelected: selectedStatusFilter == "in_progress") { selectedStatusFilter = "in_progress" }
-                            FilterChipButton(title: "Hoàn thành", isSelected: selectedStatusFilter == "completed") { selectedStatusFilter = "completed" }
+                        HStack(spacing: 6) {
+                            statusPill("all", "Tất cả")
+                            statusPill("in_progress", "Đang làm")
+                            statusPill("pending", "Chờ xử lý")
+                            statusPill("awaiting_acceptance", "Chờ xác nhận")
+                            statusPill("pending_review", "Chờ nghiệm thu")
+                            statusPill("overdue", "Quá hạn")
+                            statusPill("completed", "Hoàn thành")
                         }
                     }
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
                 .background(Color(.secondarySystemBackground))
 
-                // Tasks List
                 if loading && tasks.isEmpty {
                     Spacer()
-                    ProgressView("Đang tải danh sách nhiệm vụ…")
-                    Spacer()
-                } else if filteredTasks.isEmpty {
-                    Spacer()
-                    VStack(spacing: 12) {
-                        Image(systemName: "doc.text.magnifyingglass").font(.system(size: 50)).foregroundColor(.secondary)
-                        Text("Không có nhiệm vụ nào").foregroundColor(.secondary)
-                    }
+                    ProgressView("Đang tải nhiệm vụ…")
                     Spacer()
                 } else {
-                    List(filteredTasks) { task in
-                        let taskAssignees = assigneesByTask[task.id] ?? []
-                        let ownerAssignee = taskAssignees.first(where: { $0.role == "owner" })
-                        let ownerName = ownerAssignee?.employee_id.flatMap { empMap[$0]?.full_name }
-                            ?? task.assigned_to.flatMap { empMap[$0]?.full_name }
-                            ?? "Chưa chỉ định"
-
-                        let collaboratorNames = taskAssignees
-                            .filter { $0.role == "collaborator" }
-                            .compactMap { $0.employee_id.flatMap { eid in empMap[eid]?.full_name } }
-
-                        let isMyTask = task.assigned_to == myEmployeeId ||
-                            taskAssignees.contains(where: { $0.employee_id == myEmployeeId || $0.user_id == myUserId })
-                        let isAwaiting = task.status == "awaiting_acceptance" || task.acceptance_status == "pending"
-
-                        ZStack {
-                            NavigationLink(destination: TaskDetailScreen(taskId: task.id, onUpdated: { reloadData() })) {
-                                EmptyView()
-                            }
-                            .opacity(0)
-
-                            TaskCardView(
-                                task: task,
-                                ownerName: ownerName,
-                                collaboratorNames: collaboratorNames,
-                                canAccept: isMyTask && isAwaiting,
-                                onAccept: {
-                                    respondAcceptance(task: task, accepted: true)
-                                },
-                                onDecline: {
-                                    respondAcceptance(task: task, accepted: false)
-                                }
-                            )
-                        }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
-                        .listRowSeparator(.hidden)
-                    }
-                    .listStyle(.plain)
-                    .refreshable {
-                        await reloadDataAsync()
+                    switch selectedViewMode {
+                    case 0:
+                        kanbanByPersonView
+                    case 1:
+                        tasksByProjectView
+                    case 2:
+                        calendarView
+                    default:
+                        tasksListView
                     }
                 }
             }
 
-            // Floating Action Button "Giao việc"
-            Button(action: { showCreateTask = true }) {
+            Button {
+                showCreateTask = true
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                    Text("Giao việc").bold()
+                    Text("Tạo nhiệm vụ").font(.system(size: 14, weight: .bold))
                 }
-                .font(.headline)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .background(Color(red: 0.07, green: 0.45, blue: 0.20))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(primaryGreen)
                 .foregroundColor(.white)
-                .cornerRadius(28)
-                .shadow(color: Color.black.opacity(0.25), radius: 5, x: 0, y: 3)
+                .cornerRadius(24)
+                .shadow(color: Color.black.opacity(0.2), radius: 4, x: 0, y: 2)
             }
-            .padding(.trailing, 20)
-            .padding(.bottom, 20)
+            .padding(16)
         }
         .navigationTitle("Quản lý nhiệm vụ")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button(action: { reloadData() }) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { showProjectFilter = true } label: {
+                    Image(systemName: selectedProjectFilter == "all" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                Button { Task { await reloadData() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
             }
         }
         .sheet(isPresented: $showCreateTask) {
-            CreateTaskScreen(onCreated: {
-                showCreateTask = false
-                reloadData()
+            CreateTaskScreen(onSaved: {
+                Task { await reloadData() }
             })
         }
+        .sheet(isPresented: $showProjectFilter) {
+            NavigationView {
+                List {
+                    Button("Tất cả dự án") {
+                        selectedProjectFilter = "all"
+                        showProjectFilter = false
+                    }
+                    Button("Không thuộc dự án / Khác") {
+                        selectedProjectFilter = "other"
+                        showProjectFilter = false
+                    }
+                    ForEach(projects) { p in
+                        Button(p.name) {
+                            selectedProjectFilter = p.id
+                            showProjectFilter = false
+                        }
+                    }
+                }
+                .navigationTitle("Lọc theo dự án")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Đóng") { showProjectFilter = false }
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
+        }
         .task {
-            reloadData()
+            await reloadData()
         }
     }
 
-    private func reloadData() {
-        loading = true
-        Task {
-            await reloadDataAsync()
-        }
-    }
-
-    private func reloadDataAsync() async {
-        do {
-            let taskList = try await SupabaseApi.shared.getTasks()
-            let taskIds = taskList.map { $0.id }
-            let aList = try await SupabaseApi.shared.getAssignees(taskIds: taskIds)
-            let empList = try await SupabaseApi.shared.getActiveEmployees()
-
-            await MainActor.run {
-                self.tasks = taskList
-                self.assignees = aList
-                self.employees = empList
-                self.loading = false
-            }
-        } catch {
-            await MainActor.run {
-                self.loading = false
-            }
-        }
-    }
-
-    private func respondAcceptance(task: HrTask, accepted: Bool) {
-        Task {
-            _ = try? await SupabaseApi.shared.respondAcceptance(
-                taskId: task.id,
-                employeeId: myEmployeeId,
-                accepted: accepted,
-                note: accepted ? nil : "Nhân sự từ chối"
-            )
-            reloadData()
-        }
-    }
-}
-
-private struct TabItemButton: View {
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Text(title)
-                    .bold()
-                    .font(.subheadline)
-                    .foregroundColor(isSelected ? Color(red: 0.07, green: 0.45, blue: 0.20) : .secondary)
-                Rectangle()
-                    .fill(isSelected ? Color(red: 0.07, green: 0.45, blue: 0.20) : Color.clear)
-                    .frame(height: 3)
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-}
-
-private struct FilterChipButton: View {
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .bold()
-                .font(.footnote)
+    private func statusPill(_ code: String, _ label: String) -> some View {
+        let isSel = selectedStatusFilter == code
+        let activeBg: Color = code == "overdue" ? Color.red.opacity(0.15) : (code == "completed" ? primaryGreen.opacity(0.15) : primaryGreen)
+        let activeFg: Color = (code == "overdue" || code == "completed") ? (code == "overdue" ? .red : primaryGreen) : .white
+        return Button {
+            selectedStatusFilter = code
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: isSel ? .bold : .medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(isSelected ? Color(red: 0.07, green: 0.45, blue: 0.20) : Color(.systemBackground))
-                .foregroundColor(isSelected ? .white : .primary)
+                .background(isSel ? activeBg : Color(.systemGray5))
+                .foregroundColor(isSel ? activeFg : .primary)
                 .cornerRadius(16)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(isSelected ? Color.clear : Color(.systemGray4), lineWidth: 1)
-                )
-        }
-    }
-}
-
-private struct TaskCardView: View {
-    let task: HrTask
-    let ownerName: String
-    let collaboratorNames: [String]
-    let canAccept: Bool
-    let onAccept: () -> Void
-    let onDecline: () -> Void
-
-    private var statusInfo: (String, Color, Color) {
-        switch task.status {
-        case "completed":
-            return ("Hoàn thành", Color(red: 0.07, green: 0.55, blue: 0.20), Color(red: 0.88, green: 0.96, blue: 0.88))
-        case "in_progress":
-            return ("Đang thực hiện", Color(red: 0.1, green: 0.45, blue: 0.85), Color(red: 0.9, green: 0.94, blue: 1.0))
-        case "awaiting_acceptance":
-            return ("Chờ nhận việc", Color(red: 0.9, green: 0.45, blue: 0.0), Color(red: 1.0, green: 0.93, blue: 0.85))
-        case "declined":
-            return ("Đã từ chối", Color.red, Color(red: 1.0, green: 0.9, blue: 0.9))
-        default:
-            return ("Chờ xử lý", Color(red: 0.9, green: 0.45, blue: 0.0), Color(red: 1.0, green: 0.93, blue: 0.85))
         }
     }
 
-    private var priorityInfo: (String, Color, Color) {
-        switch task.priority {
-        case "urgent":
-            return ("Khẩn cấp", Color.red, Color(red: 1.0, green: 0.9, blue: 0.9))
-        case "high":
-            return ("Cao", Color.orange, Color(red: 1.0, green: 0.93, blue: 0.85))
-        case "low":
-            return ("Thấp", Color.gray, Color(.systemGray5))
-        default:
-            return ("Trung bình", Color(red: 0.15, green: 0.55, blue: 0.25), Color(red: 0.88, green: 0.95, blue: 0.88))
+    // MARK: - Tab 0: Kanban theo nhân sự
+    private var kanbanByPersonView: some View {
+        let phase0 = filteredTasks.filter { $0.status == "awaiting_acceptance" || $0.status == "pending" }
+        let phase1 = filteredTasks.filter { $0.status == "in_progress" }
+        let phase2 = filteredTasks.filter { $0.status == "pending_review" || $0.status == "completed" || $0.status == "declined" }
+        let phaseTasks = selectedPhase == 0 ? phase0 : (selectedPhase == 1 ? phase1 : phase2)
+
+        // Nhóm theo nhân sự phụ trách chính
+        let grouped = Dictionary(grouping: phaseTasks) { task -> String in
+            let owner = (assigneesByTask[task.id] ?? []).first(where: { $0.role == "owner" })
+            return owner?.employee_id ?? owner?.user_id ?? task.assigned_to ?? "__unassigned__"
         }
-    }
+        let sortedKeys = grouped.keys.sorted { a, b in
+            if a == "__unassigned__" { return false }
+            if b == "__unassigned__" { return true }
+            let na = empMap[a]?.full_name ?? "Nhân sự"
+            let nb = empMap[b]?.full_name ?? "Nhân sự"
+            return na < nb
+        }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Badges row: Priority & Status
-            HStack {
-                let p = priorityInfo
-                Text(p.0)
-                    .bold()
-                    .font(.caption2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(p.2)
-                    .foregroundColor(p.1)
-                    .cornerRadius(6)
+        return VStack(spacing: 0) {
+            Picker("Giai đoạn", selection: $selectedPhase) {
+                Text("1. Chờ nhận (\(phase0.count))").tag(0)
+                Text("2. Triển khai (\(phase1.count))").tag(1)
+                Text("3. Đánh giá (\(phase2.count))").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
 
+            if phaseTasks.isEmpty {
                 Spacer()
+                Text("Không có nhiệm vụ nào trong giai đoạn này")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(sortedKeys, id: \.self) { key in
+                            let personTasks = grouped[key] ?? []
+                            let displayName: String = {
+                                if key == "__unassigned__" { return "Chưa giao nhân sự" }
+                                if let e = empMap[key] { return e.full_name }
+                                return "Nhân sự khác"
+                            }()
+                            let isExpanded = expandedPersonKeys.contains(key) || sortedKeys.count <= 3
 
-                let s = statusInfo
-                Text(s.0)
-                    .bold()
-                    .font(.caption2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(s.2)
-                    .foregroundColor(s.1)
-                    .cornerRadius(6)
-            }
+                            VStack(spacing: 0) {
+                                Button {
+                                    if expandedPersonKeys.contains(key) {
+                                        expandedPersonKeys.remove(key)
+                                    } else {
+                                        expandedPersonKeys.insert(key)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                        Text(displayName)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(.primary)
+                                        Spacer()
+                                        Text("\(personTasks.count)")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(primaryGreen.opacity(0.14))
+                                            .foregroundColor(primaryGreen)
+                                            .cornerRadius(10)
+                                    }
+                                    .padding(12)
+                                    .background(Color(.secondarySystemBackground))
+                                }
+                                .buttonStyle(.plain)
 
-            // Title
-            Text(task.title)
-                .font(.headline)
-                .foregroundColor(.primary)
-                .lineLimit(2)
-
-            // Project name
-            if let proj = task.project_name, !proj.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "mappin.and.ellipse").font(.caption)
-                    Text(proj).bold().font(.caption)
-                }
-                .foregroundColor(Color(red: 0.07, green: 0.45, blue: 0.20))
-            }
-
-            // Assignees & Due date
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.fill").font(.caption).foregroundColor(.secondary)
-                    Text("Phụ trách: \(ownerName)").font(.caption).foregroundColor(.secondary)
-                }
-
-                if !collaboratorNames.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "person.2.fill").font(.caption).foregroundColor(.secondary)
-                        Text("Hỗ trợ: \(collaboratorNames.joined(separator: ", "))").font(.caption).foregroundColor(.secondary)
+                                if isExpanded {
+                                    VStack(spacing: 8) {
+                                        ForEach(personTasks) { t in
+                                            taskCardRow(t)
+                                        }
+                                    }
+                                    .padding(10)
+                                }
+                            }
+                            .background(Color(.systemBackground))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.gray.opacity(0.2)))
+                            .cornerRadius(12)
+                        }
                     }
-                }
-
-                if let due = task.due_date, !due.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "calendar.badge.clock").font(.caption).foregroundColor(.secondary)
-                        Text("Hạn: \(due)").font(.caption).foregroundColor(.secondary)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 80)
                 }
             }
+        }
+    }
 
-            // Progress bar
-            VStack(alignment: .leading, spacing: 4) {
+    // MARK: - Tab 1: Theo dự án
+    private var tasksByProjectView: some View {
+        let grouped = Dictionary(grouping: filteredTasks) { ($0.project_id?.isEmpty == false) ? $0.project_id! : "__other__" }
+        let projMap = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        let keys = grouped.keys.sorted { a, b in
+            if a == "__other__" { return false }
+            if b == "__other__" { return true }
+            return (projMap[a]?.name ?? "") < (projMap[b]?.name ?? "")
+        }
+
+        return ScrollView {
+            LazyVStack(spacing: 10) {
+                ForEach(keys, id: \.self) { pid in
+                    let list = grouped[pid] ?? []
+                    let pName = pid == "__other__" ? "Công việc ngoài dự án" : (projMap[pid]?.name ?? list.first?.project_name ?? "Dự án")
+                    let doneCount = list.filter { $0.status == "completed" }.count
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(pName)
+                                .font(.system(size: 14, weight: .bold))
+                                .lineLimit(2)
+                            Spacer()
+                            Text("\(doneCount)/\(list.count) xong")
+                                .font(.caption)
+                                .foregroundColor(primaryGreen)
+                        }
+                        ForEach(list) { t in
+                            taskCardRow(t)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(12)
+                }
+            }
+            .padding(12)
+            .padding(.bottom, 70)
+        }
+    }
+
+    // MARK: - Tab 2: Lịch
+    private var calendarView: some View {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")
+        f.dateFormat = "yyyy-MM-dd"
+        let selStr = f.string(from: selectedCalDate)
+        let dayTasks = filteredTasks.filter { ($0.due_date?.prefix(10)).map(String.init) == selStr }
+
+        return ScrollView {
+            VStack(spacing: 12) {
+                DatePicker("Chọn ngày hạn hoàn thành", selection: $selectedCalDate, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .environment(\.locale, Locale(identifier: "vi_VN"))
+                    .padding(8)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(12)
+
                 HStack {
-                    Text("Tiến độ:").font(.caption2).foregroundColor(.secondary)
+                    Text("Nhiệm vụ đến hạn ngày \(selStr)")
+                        .font(.system(size: 14, weight: .bold))
                     Spacer()
-                    Text("\(task.progress)%").bold().font(.caption2).foregroundColor(statusInfo.1)
+                    Text("\(dayTasks.count) việc").font(.caption).foregroundColor(.secondary)
                 }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color(.systemGray5))
-                            .frame(height: 6)
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(statusInfo.1)
-                            .frame(width: max(0, min(geo.size.width * CGFloat(task.progress) / 100.0, geo.size.width)), height: 6)
+
+                if dayTasks.isEmpty {
+                    Text("Không có nhiệm vụ nào đến hạn trong ngày này.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .padding(.vertical, 20)
+                } else {
+                    ForEach(dayTasks) { t in
+                        taskCardRow(t)
                     }
                 }
-                .frame(height: 6)
             }
-            .padding(.top, 2)
+            .padding(12)
+            .padding(.bottom, 70)
+        }
+    }
 
-            // Action buttons if awaiting acceptance
-            if canAccept {
-                Divider().padding(.vertical, 4)
-                HStack(spacing: 12) {
-                    Button(action: onDecline) {
-                        Text("Từ chối")
-                            .bold()
-                            .font(.footnote)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .foregroundColor(.red)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red, lineWidth: 1))
+    // MARK: - Tab 3: Danh sách chi tiết
+    private var tasksListView: some View {
+        Group {
+            if filteredTasks.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "doc.text.magnifyingglass").font(.system(size: 46)).foregroundColor(.secondary)
+                    Text("Không có nhiệm vụ nào").foregroundColor(.secondary)
+                    Spacer()
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredTasks) { t in
+                            taskCardRow(t)
+                        }
                     }
+                    .padding(12)
+                    .padding(.bottom, 70)
+                }
+            }
+        }
+    }
 
-                    Button(action: onAccept) {
-                        Text("Nhận việc")
-                            .bold()
-                            .font(.footnote)
+    @ViewBuilder
+    private func taskCardRow(_ task: HrTask) -> some View {
+        let taskAssignees = assigneesByTask[task.id] ?? []
+        let owners = taskAssignees.filter { $0.role == "owner" }
+        let ownerName = owners.compactMap { $0.employee_id.flatMap { empMap[$0]?.full_name } ?? $0.user_id.flatMap { empMap[$0]?.full_name } }.first
+            ?? task.assigned_to.flatMap { empMap[$0]?.full_name }
+            ?? "Chưa chỉ định"
+        let catName = task.category_id.flatMap { catMap[$0]?.name } ?? task.category
+
+        NavigationLink(destination: TaskDetailScreen(taskId: task.id)) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    taskStatusBadge(task.status, isOverdue: isOverdue(task))
+                    taskPriorityBadge(task.priority)
+                    if let c = catName, !c.isEmpty {
+                        Text(c)
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.gray.opacity(0.15))
+                            .cornerRadius(6)
+                    }
+                    Spacer()
+                    if let due = task.due_date?.prefix(10), !due.isEmpty {
+                        Text(String(due))
+                            .font(.caption2)
+                            .foregroundColor(isOverdue(task) ? .red : .secondary)
+                    }
+                }
+
+                Text(task.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if let p = task.project_name, !p.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder").font(.caption2).foregroundColor(primaryGreen)
+                        Text(p).font(.caption).foregroundColor(primaryGreen).lineLimit(1)
+                    }
+                }
+
+                HStack {
+                    Image(systemName: "person.fill").font(.caption2).foregroundColor(.secondary)
+                    Text(ownerName).font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(task.progress)%")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(task.progress >= 100 ? primaryGreen : .primary)
+                }
+
+                ProgressView(value: Double(task.progress), total: 100)
+                    .tint(task.progress >= 100 ? primaryGreen : .blue)
+
+                if (task.status == "awaiting_acceptance" || task.acceptance_status == "pending"),
+                   taskAssignees.contains(where: { $0.employee_id == myEmployeeId }) || task.assigned_to == myEmployeeId {
+                    Button {
+                        Task {
+                            _ = try? await SupabaseApi.shared.respondAcceptance(taskId: task.id, employeeId: myEmployeeId, accepted: true)
+                            await reloadData()
+                        }
+                    } label: {
+                        Text("✓ Xác nhận tiếp nhận")
+                            .font(.system(size: 12, weight: .bold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(Color(red: 0.07, green: 0.45, blue: 0.20))
+                            .padding(.vertical, 7)
+                            .background(primaryGreen)
                             .foregroundColor(.white)
                             .cornerRadius(8)
                     }
+                    .buttonStyle(.plain)
                 }
             }
+            .padding(12)
+            .background(Color(.secondarySystemBackground))
+            .cornerRadius(12)
         }
-        .padding(14)
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(14)
+        .buttonStyle(.plain)
     }
+
+    private func reloadData() async {
+        loading = true
+        async let tReq = SupabaseApi.shared.getTasks()
+        async let eReq = SupabaseApi.shared.getAllEmployees()
+        async let pReq = SupabaseApi.shared.getAllProjects()
+        async let cReq = SupabaseApi.shared.getTaskCategories()
+
+        let loadedTasks = (try? await tReq) ?? []
+        let loadedEmps = (try? await eReq) ?? []
+        let loadedProjs = (try? await pReq) ?? []
+        let loadedCats = (try? await cReq) ?? []
+        let taskIds = loadedTasks.map { $0.id }
+        let loadedAssignees = (try? await SupabaseApi.shared.getAssignees(taskIds: taskIds)) ?? []
+
+        await MainActor.run {
+            tasks = loadedTasks
+            employees = loadedEmps
+            projects = loadedProjs
+            categories = loadedCats
+            assignees = loadedAssignees
+            loading = false
+        }
+    }
+}
+
+private func taskStatusBadge(_ status: String, isOverdue: Bool) -> some View {
+    let info: (String, Color) = {
+        if isOverdue { return ("Quá hạn", .red) }
+        switch status {
+        case "completed": return ("Hoàn thành", Color(red: 0.18, green: 0.49, blue: 0.20))
+        case "in_progress": return ("Đang làm", .blue)
+        case "pending_review": return ("Chờ nghiệm thu", Color(red: 0.90, green: 0.32, blue: 0.0))
+        case "awaiting_acceptance": return ("Chờ xác nhận", .orange)
+        case "declined": return ("Đã từ chối", .red)
+        default: return ("Chờ xử lý", .gray)
+        }
+    }()
+    return Text(info.0)
+        .font(.system(size: 10, weight: .bold))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(info.1.opacity(0.14))
+        .foregroundColor(info.1)
+        .cornerRadius(8)
+}
+
+private func taskPriorityBadge(_ priority: String) -> some View {
+    let info: (String, Color) = {
+        switch priority {
+        case "urgent": return ("Khẩn cấp", .red)
+        case "high": return ("Cao", .orange)
+        case "low": return ("Thấp", .gray)
+        default: return ("Trung bình", Color(red: 0.22, green: 0.56, blue: 0.24))
+        }
+    }()
+    return Text(info.0)
+        .font(.system(size: 10, weight: .semibold))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(info.1.opacity(0.12))
+        .foregroundColor(info.1)
+        .cornerRadius(8)
 }
