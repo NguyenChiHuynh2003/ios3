@@ -13,10 +13,11 @@ struct NewChatScreen: View {
     @State private var isBusy = false
     @State private var errorMessage: String?
 
-    // Navigation state to newly created chat
     @State private var activeConversationId: String?
     @State private var activeConversationTitle: String = ""
     @State private var navigateToRoom = false
+
+    private let brandGreen = Color(red: 0.07, green: 0.45, blue: 0.20)
 
     var filteredUsers: [ProfileLite] {
         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -26,31 +27,37 @@ struct NewChatScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            // Mode selector (1-1 vs Nhóm)
+        VStack(spacing: 10) {
             Picker("Chế độ", selection: $isGroupMode) {
-                Text("1-1").tag(false)
-                Text("Nhóm").tag(true)
+                Text("Nhắn 1-1").tag(false)
+                Text("Tạo nhóm").tag(true)
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal)
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
             .onChange(of: isGroupMode) { _ in
                 selectedUserIds.removeAll()
             }
 
             if isGroupMode {
-                VStack(alignment: .leading, spacing: 4) {
-                    TextField("Tên nhóm", text: $groupName)
-                        .textFieldStyle(.roundedBorder)
-                    Text("Đã chọn \(selectedUserIds.count) thành viên (tối thiểu 2)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Nhập tên nhóm chat…", text: $groupName)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(10)
+
+                    HStack {
+                        Text("Đã chọn \(selectedUserIds.count) thành viên (tối thiểu 2)")
+                            .font(.caption)
+                            .foregroundColor(selectedUserIds.count >= 2 ? brandGreen : .secondary)
+                        Spacer()
+                    }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 14)
             }
 
-            // Search bar
-            HStack {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
                 TextField("Tìm nhân viên…", text: $query)
@@ -61,57 +68,73 @@ struct NewChatScreen: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
             .background(Color(.secondarySystemBackground))
-            .cornerRadius(10)
-            .padding(.horizontal)
+            .cornerRadius(12)
+            .padding(.horizontal, 14)
 
             if let err = errorMessage {
                 Text(err)
                     .font(.caption)
                     .foregroundColor(.red)
-                    .padding(.horizontal)
+                    .padding(.horizontal, 14)
             }
 
-            // User list
             if loading {
                 Spacer()
-                ProgressView()
+                ProgressView("Đang tải danh sách nhân viên…")
                 Spacer()
             } else {
-                List(filteredUsers) { u in
-                    let isSelected = selectedUserIds.contains(u.id)
-                    HStack {
-                        // Avatar initial
-                        ZStack {
-                            Circle()
-                                .fill(Color(red: 0.07, green: 0.45, blue: 0.20).opacity(0.15))
-                                .frame(width: 40, height: 40)
-                            Text(String((u.full_name ?? "?").prefix(1)).uppercased())
-                                .font(.headline)
-                                .foregroundColor(Color(red: 0.07, green: 0.45, blue: 0.20))
-                        }
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(filteredUsers) { u in
+                            let name = u.full_name ?? "Nhân viên"
+                            let isSelected = selectedUserIds.contains(u.id)
+                            Button {
+                                handleUserTap(u)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Circle()
+                                        .fill(brandGreen.opacity(0.14))
+                                        .frame(width: 42, height: 42)
+                                        .overlay(
+                                            Text(String(name.prefix(1)).uppercased())
+                                                .font(.system(size: 16, weight: .bold))
+                                                .foregroundColor(brandGreen)
+                                        )
 
-                        Text(u.full_name ?? "Nhân viên")
-                            .font(.body)
+                                    Text(name)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundColor(.primary)
 
-                        Spacer()
+                                    Spacer()
 
-                        if isGroupMode {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(isSelected ? Color(red: 0.07, green: 0.45, blue: 0.20) : .secondary)
-                                .font(.title3)
+                                    if isGroupMode {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundColor(isSelected ? brandGreen : .secondary)
+                                            .font(.title3)
+                                    } else {
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(isSelected ? brandGreen.opacity(0.08) : Color(.secondarySystemBackground).opacity(0.65))
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        handleUserTap(u)
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 16)
                 }
-                .listStyle(.plain)
             }
 
-            // Hidden navigation link to newly created conversation
             NavigationLink(
                 destination: ChatRoomScreen(
                     conversationId: activeConversationId ?? "",
@@ -131,8 +154,8 @@ struct NewChatScreen: View {
                         if isBusy {
                             ProgressView()
                         } else {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 17, weight: .bold))
+                            Text("Tạo")
+                                .font(.system(size: 15, weight: .bold))
                         }
                     }
                     .disabled(isBusy || selectedUserIds.count < 2 || groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -170,7 +193,6 @@ struct NewChatScreen: View {
                 selectedUserIds.insert(user.id)
             }
         } else {
-            // 1-1 direct chat
             isBusy = true
             errorMessage = nil
             Task {
