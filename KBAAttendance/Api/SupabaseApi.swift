@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 enum SupabaseError: Error, LocalizedError {
     case authExpired
@@ -1000,8 +1000,89 @@ actor SupabaseApi {
         return (try? decoder.decode([Employee].self, from: data)) ?? []
     }
 
-    func addReport(taskId: String, userId: String, reporterName: String, content: String) async throws -> Bool {
-        let payload = CreateReportPayload(task_id: taskId, user_id: userId, reporter_name: reporterName, content: content)
+    func uploadTaskReportFile(
+        taskId: String,
+        folderName: String,
+        fileName: String,
+        mimeType: String,
+        fileData: Data
+    ) async -> ReportAttachment? {
+        guard !fileData.isEmpty, fileData.count <= 100 * 1024 * 1024 else { return nil }
+        guard let fnUrl = URL(string: "\(Config.supabaseURL)/functions/v1/drive-storage") else { return nil }
+
+        // 1. Lấy cấu hình Drive
+        let cfgBody = "{\"action\":\"config\"}".data(using: .utf8)
+        guard let (cfgData, cfgHttp) = try? await executeAuthed(makeReq: { t in
+            self.makeRequest(fnUrl, method: "POST", token: t, body: cfgBody)
+        }), (200..<300).contains(cfgHttp.statusCode),
+              let cfgObj = try? JSONSerialization.jsonObject(with: cfgData) as? [String: Any] else {
+            return nil
+        }
+        if let enabled = cfgObj["enabled"] as? Bool, !enabled { return nil }
+        let folders = cfgObj["folders"] as? [String: Any]
+        guard let parentFolderId = (folders?["tasks"] as? String) ?? (cfgObj["root_folder_id"] as? String),
+              !parentFolderId.isEmpty else {
+            return nil
+        }
+
+        // 2. Tạo hoặc lấy thư mục báo cáo trên Drive
+        let folderDict: [String: Any] = [
+            "action": "folder",
+            "entityType": "task",
+            "entityId": taskId,
+            "folderPurpose": "work_attachments",
+            "folderName": String((folderName.isEmpty ? "Bao cao nhiem vu" : folderName).prefix(80)),
+            "parentFolderId": parentFolderId
+        ]
+        guard let folderBody = try? JSONSerialization.data(withJSONObject: folderDict),
+              let (fData, fHttp) = try? await executeAuthed(makeReq: { t in
+                  self.makeRequest(fnUrl, method: "POST", token: t, body: folderBody)
+              }), (200..<300).contains(fHttp.statusCode),
+              let fObj = try? JSONSerialization.jsonObject(with: fData) as? [String: Any],
+              let folderId = fObj["folderId"] as? String, !folderId.isEmpty else {
+            return nil
+        }
+
+        // 3. Upload multipart/form-data
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func appendField(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(value)\r\n".data(using: .utf8)!)
+        }
+        appendField("fileName", fileName)
+        appendField("folderId", folderId)
+        let safeMime = mimeType.isEmpty ? "application/octet-stream" : mimeType
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: \(safeMime)\r\n\r\n".data(using: .utf8)!)
+        body.append(fileData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+
+        guard let (upData, upHttp) = try? await executeAuthed(makeReq: { t in
+            var req = URLRequest(url: fnUrl)
+            req.httpMethod = "POST"
+            req.setValue(Config.supabaseAnonKey, forHTTPHeaderField: "apikey")
+            req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            return req
+        }), (200..<300).contains(upHttp.statusCode),
+              let upObj = try? JSONSerialization.jsonObject(with: upData) as? [String: Any],
+              let fileUrl = (upObj["directDownloadUrl"] as? String) ?? (upObj["webViewLink"] as? String),
+              !fileUrl.isEmpty else {
+            return nil
+        }
+
+        let resName = (upObj["name"] as? String) ?? fileName
+        let resMime = (upObj["mimeType"] as? String) ?? safeMime
+        let resSize = (upObj["size"] as? NSNumber)?.int64Value ?? Int64(fileData.count)
+        return ReportAttachment(name: resName, url: fileUrl, type: resMime, size: resSize)
+    }
+
+    func addReport(taskId: String, userId: String, reporterName: String, content: String, attachments: [ReportAttachment] = []) async throws -> Bool {
+        let payload = CreateReportPayload(task_id: taskId, user_id: userId, reporter_name: reporterName, content: content, attachments: attachments)
         let url = URL(string: "\(Config.supabaseURL)/rest/v1/hr_task_reports")!
         let body = try encoder.encode(payload)
         let (_, http) = try await executeAuthed { t in

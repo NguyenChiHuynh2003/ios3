@@ -806,12 +806,21 @@ struct HrTaskAssignee: Codable, Identifiable {
     var acceptance_responded_at: String?
 }
 
+struct ReportAttachment: Codable, Identifiable, Hashable {
+    var id: String { url.isEmpty ? UUID().uuidString : url }
+    let name: String
+    let url: String
+    var type: String?
+    var size: Int64?
+}
+
 struct HrTaskReport: Codable, Identifiable {
     var id: String?
     let task_id: String
     let user_id: String
     var reporter_name: String?
     let content: String
+    var attachments: [ReportAttachment]?
     var created_at: String?
 }
 
@@ -867,6 +876,7 @@ struct CreateReportPayload: Codable {
     let user_id: String
     var reporter_name: String?
     let content: String
+    var attachments: [ReportAttachment] = []
 }
 
 // MARK: - Notifications

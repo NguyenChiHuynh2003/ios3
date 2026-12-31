@@ -68,17 +68,34 @@ struct HomeScreen: View {
                             .textFieldStyle(.roundedBorder)
                             .disabled(today != nil)
 
-                        Button(action: doCheckIn) {
-                            HStack {
-                                if loading { ProgressView().tint(.white) }
-                                Text(today == nil ? "Chấm công" : "Đã chấm công hôm nay").bold()
+                        if today == nil {
+                            Button(action: doCheckIn) {
+                                HStack {
+                                    if loading { ProgressView().tint(.white) }
+                                    Text("Chấm công vào").bold()
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(Color(red: 0.07, green: 0.45, blue: 0.20))
+                                .foregroundColor(.white)
+                                .cornerRadius(10)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(today != nil ? Color.gray : Color(red: 0.07, green: 0.45, blue: 0.20))
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
+                            .disabled(loading)
+                        } else {
+                            let hasCheckedOut = !(today?.check_out ?? "").isEmpty
+                            let coShort = String((today?.check_out ?? "").prefix(5))
+                            Button(action: doCheckOut) {
+                                HStack {
+                                    if loading { ProgressView().tint(.white) }
+                                    Text(hasCheckedOut ? "Đã check-out · \(coShort) (Bấm cập nhật giờ ra)" : "Check-out (Chấm công ra)")
+                                        .bold()
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(hasCheckedOut ? Color(red: 0.18, green: 0.49, blue: 0.20) : Color(red: 0.85, green: 0.47, blue: 0.02))
+                                .foregroundColor(.white)
+                                .cornerRadius(10)
+                            }
+                            .disabled(loading)
                         }
-                        .disabled(today != nil || loading)
 
                         if let m = msg { Text(m).font(.footnote) }
                     }
@@ -256,27 +273,64 @@ struct HomeScreen: View {
                 employee_id: emp,
                 work_date: date,
                 check_in: now,
-                check_out: "17:00:00",
+                check_out: nil,
                 status: "present",
                 notes: notes.isEmpty ? nil : notes,
                 off_site: offSite
             )
             do {
                 _ = try await SupabaseApi.shared.checkIn(record: rec)
+                await reload()
                 await MainActor.run {
-                    self.msg = "Đã chấm công lúc \(now) (giờ ra mặc định 17:00)"
-                    self.today = rec
+                    if self.today == nil { self.today = rec }
+                    self.msg = "Đã chấm công vào lúc \(now)"
                     self.loading = false
                 }
             } catch {
+                await reload()
                 await MainActor.run {
                     let errMsg = error.localizedDescription
                     if errMsg.contains("23505") || errMsg.contains("duplicate") || errMsg.contains("409") {
-                        self.msg = "Bạn đã chấm công hôm nay rồi. Mai mới được chấm tiếp."
-                        self.today = rec
+                        self.msg = "Bạn đã chấm công vào hôm nay rồi."
+                        if self.today == nil { self.today = rec }
                     } else {
                         self.msg = "Lỗi: \(errMsg)"
                     }
+                    self.loading = false
+                }
+            }
+        }
+    }
+
+    private func doCheckOut() {
+        guard let emp = store.session.employeeId else { return }
+        loading = true
+        msg = nil
+        Task {
+            let date = dateFmtAPI.string(from: Date())
+            let now = timeFmt.string(from: Date())
+            do {
+                var recId = today?.id
+                if recId == nil || recId?.isEmpty == true {
+                    let latest = try? await SupabaseApi.shared.getTodayAttendance(employeeId: emp, date: date)
+                    recId = latest?.id
+                }
+                if let rid = recId, !rid.isEmpty {
+                    try await SupabaseApi.shared.updateCheckOut(recordId: rid, checkOut: now)
+                    await reload()
+                    await MainActor.run {
+                        self.msg = "Đã ghi nhận giờ ra (check-out) lúc \(now)"
+                        self.loading = false
+                    }
+                } else {
+                    await MainActor.run {
+                        self.msg = "Không tìm thấy bản ghi chấm công hôm nay."
+                        self.loading = false
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.msg = "Lỗi check-out: \(error.localizedDescription)"
                     self.loading = false
                 }
             }

@@ -1,4 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+private struct PendingReportFile: Identifiable {
+    let id = UUID()
+    let name: String
+    let mimeType: String
+    let data: Data
+}
 
 struct TaskDetailScreen: View {
     let taskId: String
@@ -14,6 +23,10 @@ struct TaskDetailScreen: View {
 
     @State private var commentText = ""
     @State private var sendingComment = false
+    @State private var pendingFiles: [PendingReportFile] = []
+    @State private var showFileImporter = false
+    @State private var showPhotoPicker = false
+    @State private var uploadErrorMsg: String?
 
     @State private var showDeclineSheet = false
     @State private var declineReason = ""
@@ -102,19 +115,70 @@ struct TaskDetailScreen: View {
                 }
 
                 Divider()
+                if let err = uploadErrorMsg {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                }
+                if !pendingFiles.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(pendingFiles) { pf in
+                                HStack(spacing: 4) {
+                                    Image(systemName: "paperclip").font(.caption2)
+                                    Text(pf.name).font(.caption).lineLimit(1)
+                                    Button {
+                                        pendingFiles.removeAll { $0.id == pf.id }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.caption)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(primaryGreen.opacity(0.12))
+                                .foregroundColor(primaryGreen)
+                                .cornerRadius(12)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    }
+                }
                 HStack(spacing: 8) {
-                    TextField("Viết bình luận / báo cáo tiến độ…", text: $commentText)
+                    Menu {
+                        Button {
+                            showPhotoPicker = true
+                        } label: {
+                            Label("Chọn ảnh từ thư viện", systemImage: "photo")
+                        }
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("Chọn tệp (PDF, Word, Excel...)", systemImage: "doc")
+                        }
+                    } label: {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 18))
+                            .foregroundColor(primaryGreen)
+                            .frame(width: 30, height: 30)
+                    }
+                    .disabled(sendingComment)
+
+                    TextField("Viết báo cáo hoặc đính kèm tệp…", text: $commentText)
                         .textFieldStyle(.roundedBorder)
+                    let canSend = !sendingComment && (!commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingFiles.isEmpty)
                     Button(action: sendComment) {
                         if sendingComment {
                             ProgressView().frame(width: 30, height: 30)
                         } else {
                             Image(systemName: "paperplane.fill")
-                                .foregroundColor(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .gray : primaryGreen)
+                                .foregroundColor(canSend ? primaryGreen : .gray)
                                 .frame(width: 30, height: 30)
                         }
                     }
-                    .disabled(sendingComment || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSend)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -159,6 +223,30 @@ struct TaskDetailScreen: View {
         }
         .sheet(isPresented: $showEditSheet) {
             CreateTaskScreen(taskId: taskId, onSaved: { Task { await reload() } })
+        }
+        .sheet(isPresented: $showPhotoPicker) {
+            ReportPhotoPicker { imgData, fileName in
+                if let imgData = imgData {
+                    pendingFiles.append(PendingReportFile(name: fileName, mimeType: "image/jpeg", data: imgData))
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                for url in urls {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    if let d = try? Data(contentsOf: url) {
+                        let name = url.lastPathComponent
+                        let mime = mimeTypeForExtension(url.pathExtension)
+                        pendingFiles.append(PendingReportFile(name: name, mimeType: mime, data: d))
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showDeclineSheet) {
             NavigationView {
@@ -495,7 +583,57 @@ struct TaskDetailScreen: View {
                                 Text(String(dt)).font(.caption2).foregroundColor(.secondary)
                             }
                         }
-                        Text(r.content).font(.subheadline)
+                        if !r.content.isEmpty {
+                            Text(r.content).font(.subheadline)
+                        }
+                        if let atts = r.attachments, !atts.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(atts) { att in
+                                    let isImg = (att.type?.lowercased().hasPrefix("image/") == true)
+                                        || att.name.lowercased().hasSuffix(".png")
+                                        || att.name.lowercased().hasSuffix(".jpg")
+                                        || att.name.lowercased().hasSuffix(".jpeg")
+                                        || att.name.lowercased().hasSuffix(".webp")
+                                    if isImg, let thumb = URL(string: resolveDriveThumbUrl(att.url)) {
+                                        Button {
+                                            if let openU = URL(string: att.url) { UIApplication.shared.open(openU) }
+                                        } label: {
+                                            AsyncImage(url: thumb) { phase in
+                                                switch phase {
+                                                case .success(let img):
+                                                    img.resizable().scaledToFill()
+                                                        .frame(maxWidth: .infinity, minHeight: 110, maxHeight: 180)
+                                                        .clipped().cornerRadius(8)
+                                                case .failure:
+                                                    Label(att.name, systemImage: "photo").font(.caption)
+                                                default:
+                                                    ProgressView().frame(height: 80)
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Button {
+                                            if let openU = URL(string: att.url) { UIApplication.shared.open(openU) }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "paperclip").foregroundColor(primaryGreen)
+                                                Text(att.name.isEmpty ? "Tệp đính kèm" : att.name)
+                                                    .font(.caption).lineLimit(1)
+                                                Spacer()
+                                                Image(systemName: "arrow.up.right.square").font(.caption).foregroundColor(.secondary)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .background(Color(.systemBackground))
+                                            .cornerRadius(6)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
                     }
                     .padding(10)
                     .background(Color(.systemGray6))
@@ -511,12 +649,43 @@ struct TaskDetailScreen: View {
 
     private func sendComment() {
         let txt = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !txt.isEmpty, let uid = myUserId else { return }
+        guard (!txt.isEmpty || !pendingFiles.isEmpty), let uid = myUserId else { return }
         sendingComment = true
+        uploadErrorMsg = nil
+        let filesToUpload = pendingFiles
+        let folderTitle = "Báo cáo · \(String((txt.isEmpty ? (task?.title ?? "Nhiệm vụ") : txt).prefix(40)))"
         Task {
-            let ok = (try? await SupabaseApi.shared.addReport(taskId: taskId, userId: uid, reporterName: myName, content: txt)) ?? false
+            var uploaded: [ReportAttachment] = []
+            for pf in filesToUpload {
+                if let att = await SupabaseApi.shared.uploadTaskReportFile(
+                    taskId: taskId,
+                    folderName: folderTitle,
+                    fileName: pf.name,
+                    mimeType: pf.mimeType,
+                    fileData: pf.data
+                ) {
+                    uploaded.append(att)
+                } else {
+                    await MainActor.run {
+                        uploadErrorMsg = "Không tải được tệp \"\(pf.name)\" lên Drive"
+                    }
+                }
+            }
+            var ok = false
+            if filesToUpload.isEmpty || !uploaded.isEmpty || !txt.isEmpty {
+                ok = (try? await SupabaseApi.shared.addReport(
+                    taskId: taskId,
+                    userId: uid,
+                    reporterName: myName,
+                    content: txt,
+                    attachments: uploaded
+                )) ?? false
+            }
             await MainActor.run {
-                if ok { commentText = "" }
+                if ok {
+                    commentText = ""
+                    pendingFiles = []
+                }
                 sendingComment = false
             }
             if ok { await reload() }
@@ -594,6 +763,71 @@ struct TaskDetailScreen: View {
         case "high": return .orange
         case "low": return .gray
         default: return primaryGreen
+        }
+    }
+}
+
+private func resolveDriveThumbUrl(_ rawUrl: String) -> String {
+    if let r = try? NSRegularExpression(pattern: "/file/d/([a-zA-Z0-9_-]+)", options: []),
+       let m = r.firstMatch(in: rawUrl, options: [], range: NSRange(rawUrl.startIndex..<rawUrl.endIndex, in: rawUrl)),
+       m.numberOfRanges > 1,
+       let rng = Range(m.range(at: 1), in: rawUrl) {
+        return "https://drive.google.com/thumbnail?id=\(rawUrl[rng])&sz=w1000"
+    }
+    if let r = try? NSRegularExpression(pattern: "[?&]id=([a-zA-Z0-9_-]+)", options: []),
+       let m = r.firstMatch(in: rawUrl, options: [], range: NSRange(rawUrl.startIndex..<rawUrl.endIndex, in: rawUrl)),
+       m.numberOfRanges > 1,
+       let rng = Range(m.range(at: 1), in: rawUrl) {
+        return "https://drive.google.com/thumbnail?id=\(rawUrl[rng])&sz=w1000"
+    }
+    return rawUrl
+}
+
+private func mimeTypeForExtension(_ ext: String) -> String {
+    switch ext.lowercased() {
+    case "jpg", "jpeg": return "image/jpeg"
+    case "png": return "image/png"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    case "pdf": return "application/pdf"
+    case "doc": return "application/msword"
+    case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    case "xls": return "application/vnd.ms-excel"
+    case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    default: return "application/octet-stream"
+    }
+}
+
+private struct ReportPhotoPicker: UIViewControllerRepresentable {
+    @Environment(\.presentationMode) var presentationMode
+    let onPicked: (Data?, String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: ReportPhotoPicker
+        init(_ parent: ReportPhotoPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage {
+                let data = img.jpegData(compressionQuality: 0.85)
+                let stamp = Int(Date().timeIntervalSince1970)
+                parent.onPicked(data, "bao-cao-\(stamp).jpg")
+            }
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.presentationMode.wrappedValue.dismiss()
         }
     }
 }
